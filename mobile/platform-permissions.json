@@ -1,0 +1,35 @@
+{
+  "appId": "com.zerodaybreach.game",
+  "appName": "ZERO DAY BREACH",
+  "mdnsServiceType": "_zdb._tcp",
+  "android": {
+    "manifestPermissions": [
+      { "name": "android.permission.INTERNET" },
+      { "name": "android.permission.ACCESS_NETWORK_STATE" },
+      { "name": "android.permission.ACCESS_WIFI_STATE" },
+      { "name": "android.permission.CHANGE_WIFI_MULTICAST_STATE" },
+      {
+        "name": "android.permission.BLUETOOTH_SCAN",
+        "usesPermissionFlags": "neverForLocation"
+      },
+      { "name": "android.permission.BLUETOOTH_CONNECT" },
+      { "name": "android.permission.BLUETOOTH_ADVERTISE" },
+      {
+        "name": "android.permission.ACCESS_FINE_LOCATION",
+        "maxSdkVersion": 30
+      }
+    ],
+    "notes": [
+      "Android 12+ (API 31+) uses BLUETOOTH_SCAN with android:usesPermissionFlags=\"neverForLocation\"; ACCESS_FINE_LOCATION is strictly capped to android:maxSdkVersion=\"30\" for Android 11 and below.",
+      "CHANGE_WIFI_MULTICAST_STATE is required for mDNS (_zdb._tcp) local LAN discovery."
+    ]
+  },
+  "ios": {
+    "infoPlist": {
+      "NSBluetoothAlwaysUsageDescription": "ZERO DAY BREACH uses Bluetooth LE for offline 2-player proximity matches with nearby friends without internet or cloud servers.",
+      "NSBluetoothPeripheralUsageDescription": "ZERO DAY BREACH advertises a local Bluetooth LE match lobby so a nearby player can connect directly.",
+      "NSLocalNetworkUsageDescription": "ZERO DAY BREACH discovers and connects directly to nearby players on the same Wi-Fi network or mobile hotspot.",
+      "NSBonjourServices": ["_zdb._tcp"]
+    }
+  }
+}

@@ -29,7 +29,17 @@ import {
   UPGRADE_COSTS,
   VAULT_EXFIL_MAX,
 } from '@zdb/sim';
-import type { P2pPingType } from '@zdb/net-protocol';
+import {
+  LAN_DEFAULT_PORT,
+  decodeLanQrPayload,
+  encodeLanQrPayload,
+  type P2pPingType,
+} from '@zdb/net-protocol';
+import {
+  detectPlatformCapabilities,
+  triggerHaptic,
+  type PlatformCapabilities,
+} from '../net/capacitorBridges.js';
 import type { GameSession, SessionMode, SimSpeed } from '../modes/GameSession.js';
 import type { QualityMode } from '../render/SceneManager.js';
 import { createInviteQrSvg } from './QrSvg.js';
@@ -109,7 +119,13 @@ export class HudController {
   private readonly summaryPeakEl: HTMLDivElement;
   private readonly clipBtn: HTMLButtonElement;
 
-  // Phase 2 P2P Lobby DOM refs
+  // Phase 2 & 3 P2P Lobby DOM refs
+  private readonly platformCaps: PlatformCapabilities;
+  private lobbyTab: 'online' | 'nearby' = 'online';
+  private readonly p2pOnlineTabBtn: HTMLButtonElement;
+  private readonly p2pNearbyTabBtn: HTMLButtonElement;
+  private readonly p2pOnlinePane: HTMLDivElement;
+  private readonly p2pNearbyPane: HTMLDivElement;
   private readonly p2pJoinInput: HTMLInputElement;
   private readonly p2pSetupSection: HTMLDivElement;
   private readonly p2pRoomSection: HTMLDivElement;
@@ -147,6 +163,7 @@ export class HudController {
   constructor(root: HTMLElement, session: GameSession) {
     this.root = root;
     this.session = session;
+    this.platformCaps = detectPlatformCapabilities(2);
     this.root.innerHTML = '';
 
     // 1. Toast feedback pill (sole aria-live region so 10 Hz HUD never spams screen readers)
@@ -288,6 +305,171 @@ export class HudController {
     this.p2pStatusBadge.className = 'zdb-p2p-badge';
     this.p2pStatusBadge.dataset.testid = 'p2p-transport-badge';
     this.p2pStatusBadge.textContent = 'READY • PURE STUN (stun:stun.cloudflare.com:3478)';
+
+    // Phase 3 Transport Cascade Bar (1. LOCAL LAN -> 2. BLE GATT -> 3. CF FREE STUN)
+    const cascadeBar = document.createElement('div');
+    cascadeBar.className = 'zdb-cascade-bar';
+    cascadeBar.dataset.testid = 'transport-cascade-bar';
+    const sel = this.platformCaps.selection.selected;
+    const cands = this.platformCaps.selection.candidates;
+
+    const makeCascadeStep = (
+      kind: 'lan' | 'ble' | 'webrtc-cf-stun',
+      prefix: string,
+      available: boolean,
+      nativeOnly: boolean
+    ): HTMLSpanElement => {
+      const span = document.createElement('span');
+      const isSelected = sel === kind;
+      const isCandidate = cands.includes(kind);
+      span.className = `zdb-cascade-step ${isSelected ? 'selected' : isCandidate ? 'ready' : 'unavailable'}`;
+      const status = isSelected
+        ? 'ACTIVE'
+        : isCandidate
+          ? 'READY'
+          : nativeOnly && !available
+            ? 'NATIVE APP ONLY'
+            : 'UNAVAILABLE';
+      span.textContent = `${prefix} (${status})`;
+      return span;
+    };
+
+    cascadeBar.append(
+      makeCascadeStep('lan', '1. LOCAL LAN', this.platformCaps.lanAvailable, true),
+      makeCascadeStep('ble', '2. BLE GATT', this.platformCaps.bleAvailable, true),
+      makeCascadeStep(
+        'webrtc-cf-stun',
+        '3. CF FREE STUN',
+        this.platformCaps.webrtcAvailable,
+        false
+      )
+    );
+
+    // Lobby Tabs: ONLINE (CF STUN) vs NEARBY (LAN / BLE)
+    const tabRow = document.createElement('div');
+    tabRow.className = 'zdb-lobby-tabs';
+    this.p2pOnlineTabBtn = this.makeBtn(
+      'ONLINE (CF STUN)',
+      'zdb-btn zdb-btn-xs active',
+      () => {
+        this.lobbyTab = 'online';
+        this.syncLobbyTabs();
+      }
+    );
+    this.p2pOnlineTabBtn.dataset.testid = 'tab-p2p-online';
+    this.p2pNearbyTabBtn = this.makeBtn(
+      'NEARBY (LAN / BLE)',
+      'zdb-btn zdb-btn-xs',
+      () => {
+        this.lobbyTab = 'nearby';
+        this.syncLobbyTabs();
+      }
+    );
+    this.p2pNearbyTabBtn.dataset.testid = 'tab-p2p-nearby';
+    tabRow.append(this.p2pOnlineTabBtn, this.p2pNearbyTabBtn);
+
+    this.p2pOnlinePane = document.createElement('div');
+    this.p2pOnlinePane.className = 'zdb-lobby-section';
+
+    this.p2pNearbyPane = document.createElement('div');
+    this.p2pNearbyPane.className = 'zdb-lobby-section';
+    this.p2pNearbyPane.dataset.testid = 'p2p-nearby-panel';
+    this.p2pNearbyPane.hidden = true;
+
+    const nearbyNote = document.createElement('div');
+    nearbyNote.className = 'zdb-peer-list';
+    nearbyNote.textContent = this.platformCaps.isNative
+      ? `Capacitor ${this.platformCaps.platform.toUpperCase()} detected — Offline Local LAN (_zdb._tcp) & BLE 5.0 GATT unlocked (0 cloud traffic).`
+      : 'Running in Web PWA — Offline Local LAN mDNS & BLE GATT require the Capacitor Android/iOS app. Use the QR IP fallback or switch to CF Free STUN P2P below.';
+
+    // Dynamic zdb-lan:// QR Fallback (rendered ONLY after validating a real local LAN address)
+    const lanQrBanner = document.createElement('div');
+    lanQrBanner.className = 'zdb-code-banner';
+    lanQrBanner.dataset.testid = 'lan-qr-preview';
+    lanQrBanner.hidden = true;
+    const lanQrCol = document.createElement('div');
+    lanQrCol.className = 'zdb-code-col';
+    const lanQrTitle = document.createElement('div');
+    lanQrTitle.className = 'zdb-tagline';
+    lanQrTitle.textContent = 'LAN QR FALLBACK (MDNS BLOCKED)';
+    const lanQrCodeText = document.createElement('div');
+    lanQrCodeText.className = 'zdb-peer-list';
+    lanQrCol.append(lanQrTitle, lanQrCodeText);
+    const lanQrBox = document.createElement('div');
+    lanQrBox.className = 'zdb-qr-host';
+    lanQrBanner.append(lanQrCol, lanQrBox);
+
+    const lanJoinRow = document.createElement('div');
+    lanJoinRow.className = 'zdb-join-row';
+    const lanQrInput = document.createElement('input');
+    lanQrInput.type = 'text';
+    lanQrInput.className = 'zdb-input zdb-input-sm';
+    lanQrInput.placeholder = `zdb-lan://<local-ip>:${LAN_DEFAULT_PORT}`;
+    lanQrInput.dataset.testid = 'input-lan-qr';
+    lanQrInput.setAttribute('aria-label', 'LAN QR payload or address');
+    const lanValidateBtn = this.makeBtn(
+      'CONNECT LAN',
+      'zdb-btn zdb-btn-xs',
+      () => {
+        const decoded = decodeLanQrPayload(lanQrInput.value);
+        if (!decoded) {
+          lanQrBanner.hidden = true;
+          this.showToast('Invalid zdb-lan://host:port payload.');
+          return;
+        }
+        const canonical = encodeLanQrPayload({
+          ...decoded,
+          name: decoded.name || this.session.getCallsign(),
+        });
+        lanQrCodeText.textContent = canonical;
+        lanQrBox.innerHTML = '';
+        lanQrBox.append(createInviteQrSvg(canonical));
+        lanQrBanner.hidden = false;
+        if (!this.platformCaps.lanAvailable) {
+          this.showToast(
+            `Valid LAN peer ${decoded.host}:${decoded.port} — open in Capacitor native app to connect.`
+          );
+        } else {
+          this.showToast(`Connecting LAN ${decoded.host}:${decoded.port}...`);
+        }
+      }
+    );
+    lanValidateBtn.dataset.testid = 'btn-connect-lan';
+    lanJoinRow.append(lanQrInput, lanValidateBtn);
+
+    const nearbyActions = document.createElement('div');
+    nearbyActions.className = 'zdb-lobby-controls';
+    const scanLanBtn = this.makeBtn('SCAN LAN (_zdb._tcp)', 'zdb-btn zdb-btn-xs', () => {
+      this.showToast(
+        this.platformCaps.lanAvailable
+          ? 'Scanning local Wi-Fi mDNS...'
+          : 'Local LAN mDNS requires Capacitor Android/iOS app.'
+      );
+    });
+    scanLanBtn.disabled = !this.platformCaps.lanAvailable;
+
+    const scanBleBtn = this.makeBtn('SCAN BLE 1v1', 'zdb-btn zdb-btn-xs', () => {
+      this.showToast(
+        this.platformCaps.bleAvailable
+          ? 'Scanning BLE 5.0 GATT peripherals...'
+          : 'BLE GATT proximity play requires Capacitor Android/iOS app.'
+      );
+    });
+    scanBleBtn.disabled = !this.platformCaps.bleAvailable;
+
+    const fallbackStunBtn = this.makeBtn(
+      'AUTO-FALLBACK TO CF STUN',
+      'zdb-btn zdb-btn-primary zdb-btn-xs',
+      () => {
+        this.lobbyTab = 'online';
+        this.syncLobbyTabs();
+        this.showToast('Switched to Cloudflare Free STUN P2P.');
+      }
+    );
+    fallbackStunBtn.dataset.testid = 'btn-nearby-fallback-stun';
+    nearbyActions.append(scanLanBtn, scanBleBtn, fallbackStunBtn);
+
+    this.p2pNearbyPane.append(nearbyNote, lanQrBanner, lanJoinRow, nearbyActions);
 
     this.p2pErrorEl = document.createElement('div');
     this.p2pErrorEl.className = 'zdb-p2p-error';
@@ -465,12 +647,19 @@ export class HudController {
       chatBox
     );
 
-    lobbyCard.append(
-      lobbyHeader,
-      this.p2pStatusBadge,
+    this.p2pOnlinePane.append(
       this.p2pErrorEl,
       this.p2pSetupSection,
       this.p2pRoomSection
+    );
+
+    lobbyCard.append(
+      lobbyHeader,
+      this.p2pStatusBadge,
+      cascadeBar,
+      tabRow,
+      this.p2pOnlinePane,
+      this.p2pNearbyPane
     );
     this.p2pLobbyOverlay.append(lobbyCard);
 
@@ -785,6 +974,7 @@ export class HudController {
 
     this.lensBtn = this.makeBtn('[ NET LENS ]', 'zdb-btn zdb-btn-lens', () => {
       this.session.audio.unlock();
+      triggerHaptic('light');
       this.session.toggleCyberLens();
       this.forceSync();
     });
@@ -920,8 +1110,18 @@ export class HudController {
     this.forceSync();
   }
 
+  private syncLobbyTabs(): void {
+    const isOnline = this.lobbyTab === 'online';
+    this.p2pOnlinePane.hidden = !isOnline;
+    this.p2pNearbyPane.hidden = isOnline;
+    this.p2pOnlineTabBtn.classList.toggle('active', isOnline);
+    this.p2pNearbyTabBtn.classList.toggle('active', !isOnline);
+  }
+
   /** Pre-fill the Join Room input from a `/join/XXXXXX` deep link, clean URL, and auto-join. */
   public openDeepLinkJoin(code: string): void {
+    this.lobbyTab = 'online';
+    this.syncLobbyTabs();
     this.p2pJoinInput.value = code;
     this.lastJoinCodeAttempted = code;
     if (typeof window !== 'undefined' && window.history?.replaceState) {
