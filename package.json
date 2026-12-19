@@ -1,0 +1,23 @@
+{
+  "name": "zero-day-breach",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @zdb/client",
+    "build": "npm run build -w @zdb/client",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "qa:ai-battle": "tsx packages/sim/src/qa/soakRunner.ts",
+    "qa:e2e": "npm run qa:e2e -w @zdb/client --if-present"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
