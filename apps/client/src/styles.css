@@ -145,6 +145,26 @@ h3 {
   background: rgba(0, 255, 157, 0.14);
 }
 
+.zdb-btn-amber {
+  border-color: var(--amber);
+  background: rgba(255, 184, 0, 0.14);
+}
+
+.zdb-fortress-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.zdb-fortress-slot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.68rem;
+  color: var(--text-primary);
+}
+
 /* --- Phase 2 Multiplayer P2P Lobby & Strict-NAT Modal --- */
 .zdb-lobby-card,
 .zdb-nat-card {
@@ -175,6 +195,45 @@ h3 {
   border-color: rgba(0, 255, 157, 0.55);
   background: rgba(0, 255, 157, 0.12);
   color: var(--emerald);
+}
+
+.zdb-cascade-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.zdb-cascade-step {
+  flex: 1 1 120px;
+  padding: 0.25rem 0.45rem;
+  border-radius: 5px;
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-align: center;
+  border: 1px solid var(--border-subtle);
+  background: rgba(5, 9, 18, 0.72);
+  color: var(--text-muted);
+}
+
+.zdb-cascade-step.ready {
+  border-color: rgba(0, 240, 255, 0.38);
+  color: var(--cyan);
+}
+
+.zdb-cascade-step.selected {
+  border-color: rgba(0, 255, 157, 0.58);
+  background: rgba(0, 255, 157, 0.12);
+  color: var(--emerald);
+}
+
+.zdb-lobby-tabs {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.zdb-lobby-tabs > .zdb-btn {
+  flex: 1 1 0;
 }
 
 .zdb-p2p-error {

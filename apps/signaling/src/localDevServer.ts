@@ -22,6 +22,11 @@ import {
   type PeerInfo,
   type ServerSignalMessage,
 } from './protocol';
+import {
+  InMemorySocialDb,
+  MAX_DAILY_SUBMIT_BYTES,
+  handleSocialRequest,
+} from './socialApi';
 
 const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_HARD_FRAME_BYTES = MAX_SIGNAL_BYTES + 65_536;
@@ -400,6 +405,7 @@ export function createLocalSignalingServer(
   const allowedOrigins = options.allowedOrigins ?? '*';
 
   const rooms = new Map<string, LocalRoom>();
+  const socialDb = new InMemorySocialDb();
 
   function safeSend(peer: LocalPeer, message: ServerSignalMessage): void {
     peer.socket.sendText(serializeServerSignal(message));
@@ -562,6 +568,85 @@ export function createLocalSignalingServer(
     const wsMatch = /^\/api\/rooms\/([^/]+)\/ws\/?$/.exec(url.pathname);
     if (wsMatch) {
       writeHttpJson(res, 426, { ok: false, error: 'Expected WebSocket upgrade' }, corsHeaders);
+      return;
+    }
+
+    const isSocialRoute =
+      url.pathname === '/api/daily' ||
+      url.pathname.startsWith('/api/daily/') ||
+      url.pathname === '/api/fortress' ||
+      url.pathname.startsWith('/api/fortress/');
+
+    if (isSocialRoute) {
+      const hardBodyLimit = MAX_DAILY_SUBMIT_BYTES + 1024;
+      const method = req.method ?? 'GET';
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let tooLarge = false;
+
+      req.on('data', (chunk: Buffer) => {
+        if (tooLarge) {
+          return;
+        }
+        totalBytes += chunk.length;
+        if (totalBytes > hardBodyLimit) {
+          tooLarge = true;
+          writeHttpJson(
+            res,
+            413,
+            { ok: false, error: `Request body exceeds ${MAX_DAILY_SUBMIT_BYTES} bytes` },
+            corsHeaders
+          );
+          req.resume();
+          return;
+        }
+        chunks.push(chunk);
+      });
+
+      req.on('end', () => {
+        if (tooLarge || res.writableEnded) {
+          return;
+        }
+        const headers = new Headers();
+        for (const [key, val] of Object.entries(req.headers)) {
+          if (typeof val === 'string') {
+            headers.set(key, val);
+          } else if (Array.isArray(val)) {
+            headers.set(key, val.join(', '));
+          }
+        }
+        const init: RequestInit = { method, headers };
+        if (method !== 'GET' && method !== 'HEAD') {
+          const bodyBuf = Buffer.concat(chunks);
+          init.body = new Uint8Array(bodyBuf.buffer, bodyBuf.byteOffset, bodyBuf.byteLength);
+        }
+        const webReq = new Request(url.toString(), init);
+        void handleSocialRequest(webReq, socialDb, corsHeaders)
+          .then(async (webRes) => {
+            if (!webRes) {
+              writeHttpJson(res, 404, { ok: false, error: 'Not Found' }, corsHeaders);
+              return;
+            }
+            const outHeaders: Record<string, string> = {};
+            webRes.headers.forEach((v, k) => {
+              outHeaders[k] = v;
+            });
+            const bodyText = await webRes.text();
+            res.writeHead(webRes.status, outHeaders);
+            res.end(bodyText);
+          })
+          .catch(() => {
+            if (!res.writableEnded) {
+              writeHttpJson(res, 500, { ok: false, error: 'Internal Server Error' }, corsHeaders);
+            }
+          });
+      });
+
+      req.on('error', () => {
+        if (!res.writableEnded) {
+          writeHttpJson(res, 400, { ok: false, error: 'Request stream error' }, corsHeaders);
+        }
+      });
       return;
     }
 

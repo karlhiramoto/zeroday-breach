@@ -70,7 +70,30 @@ export interface CfExecutionContext {
   passThroughOnException(): void;
 }
 
+export interface CfD1ResultMeta {
+  changes?: number;
+  last_row_id?: number;
+}
+
+export interface CfD1Result<T = Record<string, unknown>> {
+  results: T[];
+  success: boolean;
+  meta?: CfD1ResultMeta;
+}
+
+export interface CfD1PreparedStatement {
+  bind(...values: unknown[]): CfD1PreparedStatement;
+  first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
+  run<T = Record<string, unknown>>(): Promise<CfD1Result<T>>;
+  all<T = Record<string, unknown>>(): Promise<CfD1Result<T>>;
+}
+
+export interface CfD1Database {
+  prepare(query: string): CfD1PreparedStatement;
+}
+
 export interface SignalingEnv {
   SIGNALING_ROOM: CfDurableObjectNamespace;
+  SOCIAL_DB?: CfD1Database;
   ALLOWED_ORIGINS?: string;
 }

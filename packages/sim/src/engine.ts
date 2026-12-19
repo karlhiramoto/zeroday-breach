@@ -33,6 +33,7 @@ import {
   DaemonPacket,
   DaemonType,
   GameCommand,
+  GameMode,
   MapNode,
   MatchConfig,
   NodeUpgrade,
@@ -250,33 +251,50 @@ function spawnOperativeAt(
  */
 export function createInitialState(config: MatchConfig): SimState {
   const preset = createMapPreset(config.mapId);
-  const playerSlots =
-    config.players && config.players.length > 0
-      ? config.players
+  const mode: GameMode = config.mode ?? 'SKIRMISH';
+
+  const defaultPlayers =
+    mode === 'COOP_VS_AI'
+      ? [
+          { playerId: 0, teamId: 0 },
+          { playerId: 1, teamId: 0 },
+          { playerId: 2, teamId: 1 },
+        ]
       : [
           { playerId: 0, teamId: 0 },
           { playerId: 1, teamId: 1 },
         ];
 
-  const players: PlayerState[] = playerSlots.map((slot) => ({
-    playerId: slot.playerId,
-    teamId: slot.teamId,
-    cpu: 180,
-    cpuMilli: 0,
-    bandwidth: 12,
-    usedBandwidth: 0,
-    zeroDay: 1,
-    abilityCooldowns: {
-      EMP_OVERLOAD: 0,
-      ZERO_DAY_HIJACK: 0,
-      PACKET_SNIFFER: 0,
-      AIR_GAP_ISOLATE: 0,
-    },
-    snifferTicks: 0,
-    snifferX: 0,
-    snifferY: 0,
-    snifferRadius: 0,
-  }));
+  const playerSlots =
+    config.players && config.players.length > 0 ? config.players : defaultPlayers;
+
+  const players: PlayerState[] = playerSlots.map((slot) => {
+    let startingCpu = 180;
+    if (mode === 'RED_VS_BLUE' && slot.teamId === 0) {
+      startingCpu = 300; // +120 CPU Red Attacker breach budget
+    } else if (mode === 'COOP_VS_AI' && slot.teamId === 1) {
+      startingCpu = 260; // Escalated Megacorp ICE boss budget
+    }
+    return {
+      playerId: slot.playerId,
+      teamId: slot.teamId,
+      cpu: startingCpu,
+      cpuMilli: 0,
+      bandwidth: 12,
+      usedBandwidth: 0,
+      zeroDay: 1,
+      abilityCooldowns: {
+        EMP_OVERLOAD: 0,
+        ZERO_DAY_HIJACK: 0,
+        PACKET_SNIFFER: 0,
+        AIR_GAP_ISOLATE: 0,
+      },
+      snifferTicks: 0,
+      snifferX: 0,
+      snifferY: 0,
+      snifferRadius: 0,
+    };
+  });
 
   const vaultExfil: Record<number, number> = {};
   const stats: Record<number, TeamStats> = {};
@@ -296,11 +314,14 @@ export function createInitialState(config: MatchConfig): SimState {
     }
   }
 
+  const defaultMaxTicks = mode === 'RED_VS_BLUE' ? DEFAULT_MELTDOWN_TICK : DEFAULT_MAX_TICKS;
+
   const state: SimState = {
     tick: 0,
     seed: config.seed >>> 0,
     rngState: (config.seed >>> 0) || 1,
     mapId: config.mapId,
+    mode,
     gridWidth: preset.gridWidth,
     gridHeight: preset.gridHeight,
     grid: new Uint8Array(preset.grid),
@@ -311,7 +332,7 @@ export function createInitialState(config: MatchConfig): SimState {
     daemons: [],
     vaultExfil,
     meltdownTick: config.meltdownTick ?? DEFAULT_MELTDOWN_TICK,
-    maxTicks: config.maxTicks ?? DEFAULT_MAX_TICKS,
+    maxTicks: config.maxTicks ?? defaultMaxTicks,
     meltdownActive: false,
     winnerTeamId: null,
     victoryReason: 'NONE',
@@ -320,16 +341,71 @@ export function createInitialState(config: MatchConfig): SimState {
     stats,
   };
 
-  // Spawn starter Meatspace squad for each team near its Root Core
-  const seenTeams = new Set<number>();
+  // Pre-fortify Team 1 perimeter servers in RED_VS_BLUE (Blue SOC) and COOP_VS_AI (Megacorp ICE)
+  if (mode === 'RED_VS_BLUE' || mode === 'COOP_VS_AI') {
+    const defenderServers = state.nodes
+      .filter((n) => n.teamId === 1 && n.type === 'SERVER')
+      .sort((a, b) => a.id - b.id);
+    if (defenderServers[0]) {
+      applyServerUpgradeStats(defenderServers[0], 'FIREWALL', false);
+    }
+    if (defenderServers[1]) {
+      applyServerUpgradeStats(defenderServers[1], 'IDS', false);
+    }
+  }
+
+  // Spawn starter Meatspace squad(s) near each team's Root Core
+  const teamSpawnIndex = new Map<number, number>();
   for (const p of players) {
-    if (seenTeams.has(p.teamId)) continue;
-    seenTeams.add(p.teamId);
+    const idxOnTeam = teamSpawnIndex.get(p.teamId) ?? 0;
+    teamSpawnIndex.set(p.teamId, idxOnTeam + 1);
+
+    // In SKIRMISH/RED_VS_BLUE, spawn once per team; in COOP_VS_AI, each co-op teammate gets a squad
+    if (mode !== 'COOP_VS_AI' && idxOnTeam > 0) continue;
+
     const rootCore = state.nodes.find(
       (n) => n.type === 'ROOT_CORE' && n.teamId === p.teamId
     );
-    if (rootCore) {
-      const offsetDir = p.teamId === 0 ? 2 : -2;
+    if (!rootCore) continue;
+
+    const offsetDir = p.teamId === 0 ? 2 : -2;
+    if (mode === 'RED_VS_BLUE' && p.teamId === 0) {
+      // Red Attacker covert breach squad: NETRUNNER + GHOST
+      spawnOperativeAt(
+        state,
+        p.playerId,
+        p.teamId,
+        'NETRUNNER',
+        rootCore.tileX + offsetDir,
+        rootCore.tileY - 1
+      );
+      spawnOperativeAt(
+        state,
+        p.playerId,
+        p.teamId,
+        'GHOST',
+        rootCore.tileX + offsetDir,
+        rootCore.tileY + 1
+      );
+    } else if (mode === 'COOP_VS_AI' && p.teamId === 0 && idxOnTeam > 0) {
+      // Second co-op player spawns complementary RIGGER + GHOST squad
+      spawnOperativeAt(
+        state,
+        p.playerId,
+        p.teamId,
+        'RIGGER',
+        rootCore.tileX + offsetDir + 1,
+        rootCore.tileY - 2
+      );
+      spawnOperativeAt(
+        state,
+        p.playerId,
+        p.teamId,
+        'GHOST',
+        rootCore.tileX + offsetDir + 1,
+        rootCore.tileY + 2
+      );
+    } else {
       spawnOperativeAt(
         state,
         p.playerId,
@@ -909,13 +985,54 @@ function updateEconomyAndCooldowns(state: SimState): void {
     }
 
     p.bandwidth = bw;
-    p.cpuMilli += incomeMilli * meltdownMult;
+    let effectiveIncome = incomeMilli * meltdownMult;
+    if (state.mode === 'COOP_VS_AI') {
+      if (p.teamId === 1) {
+        // Escalated Megacorp ICE boss economy (+50%)
+        effectiveIncome = idiv(effectiveIncome * 3, 2);
+      } else {
+        // Split co-op team economy fairly across teammates
+        let teammates = 0;
+        for (let k = 0; k < state.players.length; k++) {
+          if (state.players[k].teamId === p.teamId) teammates++;
+        }
+        if (teammates > 1) {
+          effectiveIncome = idiv(effectiveIncome * 2, 3);
+        }
+      }
+    }
+    p.cpuMilli += effectiveIncome;
     if (p.cpuMilli >= SCALE) {
       const gained = Math.trunc(p.cpuMilli / SCALE);
       p.cpu += gained;
       p.cpuMilli -= gained * SCALE;
     }
   }
+}
+
+/**
+ * Deterministically apply a Server node upgrade and recompute its derived stats
+ * cleanly from base values (shared by UPGRADE_NODE, mode presets, and Fortress Blueprints).
+ */
+export function applyServerUpgradeStats(
+  node: MapNode,
+  upgrade: NodeUpgrade,
+  meltdownActive: boolean
+): void {
+  const prevUpgrade = node.upgrade;
+  node.upgrade = upgrade;
+  const baseFw = getBaseNodeMaxFirewall(node.type, meltdownActive);
+  const fwBonus = meltdownActive ? 100 : 200;
+  if (upgrade === 'FIREWALL') {
+    node.maxFirewall = baseFw + fwBonus;
+    node.firewall = Math.min(node.maxFirewall, node.firewall + fwBonus);
+  } else {
+    node.maxFirewall = baseFw;
+    if (prevUpgrade === 'FIREWALL') {
+      node.firewall = Math.min(node.maxFirewall, node.firewall);
+    }
+  }
+  node.visionRange = upgrade === 'IDS' ? 14 * SCALE : getBaseNodeVisionRange(node.type);
 }
 
 function getBaseNodeMaxFirewall(type: MapNode['type'], meltdownActive: boolean): number {
@@ -1669,6 +1786,19 @@ function checkMeltdownAndTimeLimit(state: SimState): void {
   }
 
   if (state.winnerTeamId === null && state.tick >= state.maxTicks) {
+    // In RED_VS_BLUE, Blue SOC Defender (team 1) wins by SOC_CONTAINMENT if Red fails to breach in time
+    if (state.mode === 'RED_VS_BLUE') {
+      state.winnerTeamId = 1;
+      state.victoryReason = 'SOC_CONTAINMENT';
+      state.events.push({
+        type: 'MATCH_END',
+        tick: state.tick,
+        winnerTeamId: 1,
+        reason: 'SOC_CONTAINMENT',
+      });
+      return;
+    }
+
     // Deterministic score tie-breaker across active teams
     const teams = Array.from(new Set(state.players.map((p) => p.teamId))).sort(
       (a, b) => a - b
@@ -1750,6 +1880,7 @@ export function computeStateHash(state: SimState): number {
   let h = FNV_OFFSET_BASIS;
   h = hashInt(h, state.tick);
   h = hashInt(h, state.rngState);
+  h = hashString(h, state.mode);
   h = hashBool(h, state.meltdownActive);
   h = hashInt(h, state.winnerTeamId === null ? -1 : state.winnerTeamId);
   h = hashString(h, state.victoryReason);

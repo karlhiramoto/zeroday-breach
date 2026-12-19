@@ -15,6 +15,7 @@ import {
   AbilityType,
   DaemonType,
   GameCommand,
+  GameMode,
   MapId,
   MatchConfig,
   NodeUpgrade,
@@ -76,13 +77,16 @@ const VICTORY_CODES: readonly VictoryReason[] = [
   'ROOT_CORE_BREACH',
   'VAULT_EXFILTRATION',
   'TIME_LIMIT_SCORE',
+  'SOC_CONTAINMENT',
 ];
+const MODE_CODES: readonly GameMode[] = ['SKIRMISH', 'RED_VS_BLUE', 'COOP_VS_AI'];
 
 type CompactCmdTuple = (number | number[])[];
 
 interface CompactReplayPayload {
   v: 1;
   m: number; // mapId index
+  md?: number; // optional GameMode index (defaults to 0 = SKIRMISH)
   s: number; // seed
   p?: [number, number][]; // [playerId, teamId]
   mt?: number;
@@ -174,6 +178,10 @@ export function encodeReplay(replay: ReplayData): string {
     c: cmds,
   };
 
+  if (replay.config.mode && replay.config.mode !== 'SKIRMISH') {
+    const modeIdx = MODE_CODES.indexOf(replay.config.mode);
+    if (modeIdx >= 0) payload.md = modeIdx;
+  }
   if (replay.config.players && replay.config.players.length > 0) {
     payload.p = replay.config.players.map((sl) => [sl.playerId, sl.teamId]);
   }
@@ -226,6 +234,14 @@ export function decodeReplay(encoded: string): ReplayData {
   if (mapIdx >= MAP_CODES.length) {
     throw new Error(`Invalid map index in replay: ${mapIdx}`);
   }
+  let mode: GameMode | undefined;
+  if (payload.md !== undefined) {
+    const modeIdx = assertNonNegInt(payload.md, 'md');
+    if (modeIdx >= MODE_CODES.length) {
+      throw new Error(`Invalid mode index in replay: ${modeIdx}`);
+    }
+    mode = MODE_CODES[modeIdx];
+  }
   const seed = assertNonNegInt(payload.s, 's') >>> 0;
   const totalTicks = assertNonNegInt(payload.t, 't');
   if (totalTicks > MAX_REPLAY_TICKS) {
@@ -269,6 +285,7 @@ export function decodeReplay(encoded: string): ReplayData {
   const config: MatchConfig = {
     mapId: MAP_CODES[mapIdx],
     seed,
+    mode,
     players,
     meltdownTick,
     maxTicks,
