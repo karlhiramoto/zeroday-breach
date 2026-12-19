@@ -7,7 +7,10 @@
 
 import './styles.css';
 import { TouchController } from './input/TouchController.js';
-import { GameSession } from './modes/GameSession.js';
+import {
+  GameSession,
+  parseJoinCodeFromLocation,
+} from './modes/GameSession.js';
 import { AudioSynth } from './render/AudioSynth.js';
 import { SceneManager } from './render/SceneManager.js';
 import { HudController } from './ui/HudController.js';
@@ -24,11 +27,14 @@ function boot(): void {
 
   const touch = new TouchController(canvas, scene, {
     getState: () => session.getState(),
-    getLocalPlayerId: () => 0,
-    getLocalTeamId: () => 0,
+    getLocalPlayerId: () => session.getLocalPlayerId(),
+    getLocalTeamId: () => session.getLocalTeamId(),
     isInteractive: () => {
       const m = session.getMode();
-      return (m === 'SOLO_VS_AI' || m === 'SIM_LAB') && session.getSummary() === null;
+      return (
+        (m === 'SOLO_VS_AI' || m === 'SIM_LAB' || m === 'MULTIPLAYER_P2P') &&
+        session.getSummary() === null
+      );
     },
     isCyberLens: () => scene.isCyberLensActive(),
     toggleCyberLens: () => {
@@ -53,6 +59,13 @@ function boot(): void {
 
   session.setHudCallback((nowMs) => hud.update(nowMs));
   session.startTitleAttract('NEO_SHIBUYA_ROOFTOP');
+
+  // Auto-detect /join/XXXXXX or ?join=XXXXXX deep links on boot
+  const deepJoinCode = parseJoinCodeFromLocation();
+  if (deepJoinCode) {
+    hud.openDeepLinkJoin(deepJoinCode);
+  }
+
   session.startLoop();
 
   const onPageHide = (e: PageTransitionEvent): void => {

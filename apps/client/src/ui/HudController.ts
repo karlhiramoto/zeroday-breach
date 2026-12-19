@@ -1,14 +1,17 @@
 /**
  * Minimal, GPU-Safe, State-Diffed HUD Controller (~10 Hz) for ZERO DAY BREACH.
  *
- * Renders:
- * - Glassmorphic Title Screen over live 3D AI-vs-AI Attract Battle
- * - In-Match Top Bar (CPU / BW / 0-DAY, Dual-Team Vault Exfil bar, Clock, Meltdown alert)
+ * Phase 1 + Phase 2 Renders:
+ * - Glassmorphic Title Screen over live 3D AI-vs-AI Attract Battle (Solo / SIM-LAB / Multiplayer P2P)
+ * - Phase 2 Multiplayer P2P Lobby (Create/Join Room, ZDB-XXXXXX code, SVG QR, Copy Invite,
+ *   Transport Status Badge, Peers List, AI Auto-Pilot P2P Test toggle, Ready, Start Match,
+ *   Lobby P2P Chat, Strict-NAT Diagnostic Modal)
+ * - In-Match Top Bar (CPU / BW / 0-DAY, Dual-Team Vault Exfil bar, Clock, Meltdown & Desync alerts)
+ * - In-Match P2P Tactical Ping Strip (BREACH / DEFEND / HONEYPOT / VAULT) + Ping Banner
  * - Prominent [ NET LENS ] toggle + 4-Slot Cyber-Deck + Meatspace/Cyberspace action bar
  * - Public SIM-LAB Control Bar (1x/2x/4x/8x, Pause, Step, AI Personalities, Auto-Pilot <-> Takeover, Quality Tier)
- * - Toggleable Perf & Checksum Telemetry Overlay (FPS, frameMs, drawCalls, triangles, tier, tick, hash)
- * - Replay Banner ("Take Over From Here vs. AI")
- * - Post-Match Viral Summary Overlay (Peak Breach Replay, Copy Breach Card, Record Clip, Rematch)
+ * - Toggleable Perf & Checksum Telemetry Overlay (FPS, frameMs, drawCalls, triangles, tier, tick, hash, P2P WS status)
+ * - Replay Banner ("Take Over From Here vs. AI") & Post-Match Viral Summary Overlay
  */
 
 import {
@@ -26,8 +29,10 @@ import {
   UPGRADE_COSTS,
   VAULT_EXFIL_MAX,
 } from '@zdb/sim';
+import type { P2pPingType } from '@zdb/net-protocol';
 import type { GameSession, SessionMode, SimSpeed } from '../modes/GameSession.js';
 import type { QualityMode } from '../render/SceneManager.js';
+import { createInviteQrSvg } from './QrSvg.js';
 
 const HUD_INTERVAL_MS = 100; // Strict ~10 Hz HUD throttle
 
@@ -52,6 +57,7 @@ const UPGRADE_LIST: Array<Exclude<NodeUpgrade, 'NONE'>> = [
   'HONEYPOT',
   'FAB',
 ];
+const PING_LIST: P2pPingType[] = ['BREACH', 'DEFEND', 'HONEYPOT', 'VAULT'];
 const SPEED_LIST: SimSpeed[] = [1, 2, 4, 8];
 const QUALITY_LIST: QualityMode[] = ['AUTO', 'ULTRA', 'HIGH', 'MEDIUM', 'LOW'];
 
@@ -61,9 +67,16 @@ export class HudController {
 
   // Sections
   private readonly titleOverlay: HTMLDivElement;
+  private readonly p2pLobbyOverlay: HTMLDivElement;
+  private readonly strictNatModal: HTMLDivElement;
+  private readonly peerDisconnectModal: HTMLDivElement;
+  private readonly peerDisconnectMsgEl: HTMLParagraphElement;
   private readonly matchTopBar: HTMLDivElement;
   private readonly meltdownBanner: HTMLDivElement;
+  private readonly desyncBanner: HTMLDivElement;
+  private readonly pingBanner: HTMLDivElement;
   private readonly simLabBar: HTMLDivElement;
+  private readonly p2pPingBar: HTMLDivElement;
   private readonly replayBar: HTMLDivElement;
   private readonly telemetryBox: HTMLDivElement;
   private readonly bottomDock: HTMLDivElement;
@@ -96,6 +109,26 @@ export class HudController {
   private readonly summaryPeakEl: HTMLDivElement;
   private readonly clipBtn: HTMLButtonElement;
 
+  // Phase 2 P2P Lobby DOM refs
+  private readonly p2pJoinInput: HTMLInputElement;
+  private readonly p2pSetupSection: HTMLDivElement;
+  private readonly p2pRoomSection: HTMLDivElement;
+  private readonly p2pRoomCodeEl: HTMLDivElement;
+  private readonly p2pQrHost: HTMLDivElement;
+  private readonly p2pStatusBadge: HTMLDivElement;
+  private readonly p2pPeerListEl: HTMLDivElement;
+  private readonly p2pMapSelect: HTMLSelectElement;
+  private readonly p2pAutoPilotBtn: HTMLButtonElement;
+  private readonly p2pReadyBtn: HTMLButtonElement;
+  private readonly p2pStartBtn: HTMLButtonElement;
+  private readonly p2pChatLogEl: HTMLDivElement;
+  private readonly p2pChatInput: HTMLInputElement;
+  private readonly p2pChatSendBtn: HTMLButtonElement;
+  private readonly p2pErrorEl: HTMLDivElement;
+  private readonly natTitleEl: HTMLHeadingElement;
+  private readonly natSummaryEl: HTMLParagraphElement;
+  private readonly natActionsList: HTMLUListElement;
+
   private readonly abilityBtns = new Map<AbilityType, HTMLButtonElement>();
   private readonly daemonBtns = new Map<DaemonType, HTMLButtonElement>();
   private readonly speedBtns = new Map<SimSpeed, HTMLButtonElement>();
@@ -108,6 +141,8 @@ export class HudController {
   private selectedTitleMap: MapId = 'NEO_SHIBUYA_ROOFTOP';
   private selectedTitleAi: AiPersonality = 'SYNDICATE';
   private lastCallsignSynced = '';
+  private lastQrCodeRendered = '';
+  private lastJoinCodeAttempted: string | null = null;
 
   constructor(root: HTMLElement, session: GameSession) {
     this.root = root;
@@ -207,6 +242,13 @@ export class HudController {
     });
     playBtn.dataset.testid = 'btn-play-solo';
 
+    const p2pBtn = this.makeBtn('MULTIPLAYER P2P', 'zdb-btn zdb-btn-emerald', () => {
+      this.session.audio.unlock();
+      this.session.openMultiplayerLobby();
+      this.forceSync();
+    });
+    p2pBtn.dataset.testid = 'btn-multiplayer-p2p';
+
     const simLabBtn = this.makeBtn('SIM-LAB (AI vs AI)', 'zdb-btn zdb-btn-accent', () => {
       this.session.audio.unlock();
       this.session.startSimLab(
@@ -218,9 +260,277 @@ export class HudController {
     });
     simLabBtn.dataset.testid = 'btn-sim-lab';
 
-    titleActions.append(playBtn, simLabBtn);
+    titleActions.append(playBtn, p2pBtn, simLabBtn);
     titleCard.append(h1, tagline, callsignRow, configGrid, titleActions);
     this.titleOverlay.append(titleCard);
+
+    // 2b. Phase 2 Multiplayer P2P Lobby Overlay
+    this.p2pLobbyOverlay = document.createElement('div');
+    this.p2pLobbyOverlay.className = 'zdb-title-overlay';
+    this.p2pLobbyOverlay.dataset.testid = 'p2p-lobby-overlay';
+    this.p2pLobbyOverlay.hidden = true;
+
+    const lobbyCard = document.createElement('div');
+    lobbyCard.className = 'zdb-glass-card zdb-lobby-card';
+
+    const lobbyHeader = document.createElement('div');
+    lobbyHeader.className = 'zdb-lobby-header';
+    const lobbyTitle = document.createElement('h2');
+    lobbyTitle.className = 'zdb-summary-title';
+    lobbyTitle.textContent = 'P2P ROOM // PURE STUN';
+    const closeLobbyBtn = this.makeBtn('BACK', 'zdb-btn zdb-btn-xs', () => {
+      this.session.closeMultiplayerLobby();
+      this.forceSync();
+    });
+    lobbyHeader.append(lobbyTitle, closeLobbyBtn);
+
+    this.p2pStatusBadge = document.createElement('div');
+    this.p2pStatusBadge.className = 'zdb-p2p-badge';
+    this.p2pStatusBadge.dataset.testid = 'p2p-transport-badge';
+    this.p2pStatusBadge.textContent = 'READY • PURE STUN (stun:stun.cloudflare.com:3478)';
+
+    this.p2pErrorEl = document.createElement('div');
+    this.p2pErrorEl.className = 'zdb-p2p-error';
+    this.p2pErrorEl.hidden = true;
+
+    // Setup section (Create or Join)
+    this.p2pSetupSection = document.createElement('div');
+    this.p2pSetupSection.className = 'zdb-lobby-section';
+
+    const createRoomBtn = this.makeBtn(
+      'CREATE ROOM (HOST)',
+      'zdb-btn zdb-btn-primary',
+      () => {
+        this.lastJoinCodeAttempted = null;
+        void this.session.createP2pRoom(this.selectedTitleMap);
+        this.forceSync();
+      }
+    );
+    createRoomBtn.dataset.testid = 'btn-create-room';
+
+    const joinRow = document.createElement('div');
+    joinRow.className = 'zdb-join-row';
+    this.p2pJoinInput = document.createElement('input');
+    this.p2pJoinInput.type = 'text';
+    this.p2pJoinInput.maxLength = 10;
+    this.p2pJoinInput.placeholder = 'ZDB-XXXXXX';
+    this.p2pJoinInput.className = 'zdb-input';
+    this.p2pJoinInput.dataset.testid = 'input-room-code';
+    this.p2pJoinInput.setAttribute('aria-label', 'Room code');
+
+    const joinRoomBtn = this.makeBtn('JOIN ROOM', 'zdb-btn zdb-btn-accent', () => {
+      const code = this.p2pJoinInput.value.trim();
+      this.lastJoinCodeAttempted = code;
+      void this.session.joinP2pRoom(code);
+      this.forceSync();
+    });
+    joinRoomBtn.dataset.testid = 'btn-join-room';
+    joinRow.append(this.p2pJoinInput, joinRoomBtn);
+    this.p2pSetupSection.append(createRoomBtn, joinRow);
+
+    // Active Room section (Code, QR, Peers, Chat, Controls)
+    this.p2pRoomSection = document.createElement('div');
+    this.p2pRoomSection.className = 'zdb-lobby-section';
+    this.p2pRoomSection.hidden = true;
+
+    const codeBanner = document.createElement('div');
+    codeBanner.className = 'zdb-code-banner';
+    const codeCol = document.createElement('div');
+    codeCol.className = 'zdb-code-col';
+    this.p2pRoomCodeEl = document.createElement('div');
+    this.p2pRoomCodeEl.className = 'zdb-room-code';
+    this.p2pRoomCodeEl.dataset.testid = 'room-code-display';
+    this.p2pRoomCodeEl.textContent = 'ZDB-......';
+
+    const copyInviteBtn = this.makeBtn(
+      'COPY INVITE LINK',
+      'zdb-btn zdb-btn-xs',
+      () => {
+        const url = this.session.getInviteUrl();
+        if (url && navigator.clipboard?.writeText) {
+          void navigator.clipboard
+            .writeText(url)
+            .then(() => this.showToast('Invite link copied!'))
+            .catch(() => this.showToast(url));
+        } else {
+          this.showToast(url || 'Room link ready');
+        }
+      }
+    );
+    copyInviteBtn.dataset.testid = 'btn-copy-invite';
+    codeCol.append(this.p2pRoomCodeEl, copyInviteBtn);
+
+    this.p2pQrHost = document.createElement('div');
+    this.p2pQrHost.className = 'zdb-qr-host';
+    codeBanner.append(codeCol, this.p2pQrHost);
+
+    this.p2pPeerListEl = document.createElement('div');
+    this.p2pPeerListEl.className = 'zdb-peer-list';
+    this.p2pPeerListEl.dataset.testid = 'p2p-peer-list';
+
+    this.p2pMapSelect = document.createElement('select');
+    this.p2pMapSelect.className = 'zdb-select zdb-select-xs';
+    this.p2pMapSelect.setAttribute('aria-label', 'Multiplayer Arena');
+    for (const id of ALL_MAP_IDS) {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = `ARENA: ${MAP_LABELS[id]}`;
+      this.p2pMapSelect.append(opt);
+    }
+
+    const roomControls = document.createElement('div');
+    roomControls.className = 'zdb-lobby-controls';
+
+    this.p2pAutoPilotBtn = this.makeBtn(
+      'AI AUTO-PILOT: OFF',
+      'zdb-btn zdb-btn-xs',
+      () => {
+        this.session.setAutoPilot(!this.session.isAutoPilot());
+        this.forceSync();
+      }
+    );
+    this.p2pAutoPilotBtn.dataset.testid = 'btn-p2p-autopilot';
+
+    this.p2pReadyBtn = this.makeBtn('READY', 'zdb-btn zdb-btn-xs', () => {
+      if (!this.session.toggleP2pReady()) {
+        this.showToast('Ready toggle rate-limited — try again.');
+      }
+      this.forceSync();
+    });
+    this.p2pReadyBtn.dataset.testid = 'btn-p2p-ready';
+
+    this.p2pStartBtn = this.makeBtn(
+      'START MATCH',
+      'zdb-btn zdb-btn-primary zdb-btn-xs',
+      () => {
+        if (!this.session.startP2pMatchAsHost(this.p2pMapSelect.value as MapId)) {
+          this.showToast('Unable to start yet (peer missing or rate-limited).');
+        }
+        this.forceSync();
+      }
+    );
+    this.p2pStartBtn.dataset.testid = 'btn-p2p-start';
+
+    const leaveRoomBtn = this.makeBtn('LEAVE', 'zdb-btn zdb-btn-xs', () => {
+      void this.session.leaveP2pRoom();
+      this.forceSync();
+    });
+
+    roomControls.append(
+      this.p2pAutoPilotBtn,
+      this.p2pReadyBtn,
+      this.p2pStartBtn,
+      leaveRoomBtn
+    );
+
+    // Lobby P2P Chat (active once DataChannel is open)
+    const chatBox = document.createElement('div');
+    chatBox.className = 'zdb-chat-box';
+    this.p2pChatLogEl = document.createElement('div');
+    this.p2pChatLogEl.className = 'zdb-chat-log';
+    this.p2pChatLogEl.dataset.testid = 'p2p-chat-log';
+
+    const chatForm = document.createElement('div');
+    chatForm.className = 'zdb-join-row';
+    this.p2pChatInput = document.createElement('input');
+    this.p2pChatInput.type = 'text';
+    this.p2pChatInput.maxLength = 160;
+    this.p2pChatInput.placeholder = 'P2P Lobby Chat (Direct DataChannel)...';
+    this.p2pChatInput.className = 'zdb-input zdb-input-sm';
+    this.p2pChatInput.dataset.testid = 'p2p-chat-input';
+
+    const sendChatAction = (): void => {
+      const txt = this.p2pChatInput.value;
+      if (this.session.sendP2pChat(txt)) {
+        this.p2pChatInput.value = '';
+        this.forceSync();
+      }
+    };
+    this.p2pChatInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        sendChatAction();
+      }
+    });
+    this.p2pChatSendBtn = this.makeBtn('SEND', 'zdb-btn zdb-btn-xs', sendChatAction);
+    this.p2pChatSendBtn.dataset.testid = 'btn-p2p-chat-send';
+    chatForm.append(this.p2pChatInput, this.p2pChatSendBtn);
+    chatBox.append(this.p2pChatLogEl, chatForm);
+
+    this.p2pRoomSection.append(
+      codeBanner,
+      this.p2pPeerListEl,
+      this.p2pMapSelect,
+      roomControls,
+      chatBox
+    );
+
+    lobbyCard.append(
+      lobbyHeader,
+      this.p2pStatusBadge,
+      this.p2pErrorEl,
+      this.p2pSetupSection,
+      this.p2pRoomSection
+    );
+    this.p2pLobbyOverlay.append(lobbyCard);
+
+    // 2c. Strict-NAT Diagnostic Modal (shown on 8s ICE timeout or ICE failure)
+    this.strictNatModal = document.createElement('div');
+    this.strictNatModal.className = 'zdb-title-overlay';
+    this.strictNatModal.dataset.testid = 'strict-nat-modal';
+    this.strictNatModal.hidden = true;
+
+    const natCard = document.createElement('div');
+    natCard.className = 'zdb-glass-card zdb-nat-card';
+    this.natTitleEl = document.createElement('h2');
+    this.natTitleEl.className = 'zdb-nat-title';
+    this.natSummaryEl = document.createElement('p');
+    this.natSummaryEl.className = 'zdb-tagline';
+    this.natActionsList = document.createElement('ul');
+    this.natActionsList.className = 'zdb-nat-list';
+
+    const natBtns = document.createElement('div');
+    natBtns.className = 'zdb-summary-actions';
+    const natRetryBtn = this.makeBtn('RETRY P2P', 'zdb-btn zdb-btn-primary', () => {
+      if (this.lastJoinCodeAttempted) {
+        void this.session.joinP2pRoom(this.lastJoinCodeAttempted);
+      } else {
+        void this.session.createP2pRoom(this.selectedTitleMap);
+      }
+      this.forceSync();
+    });
+    const natBackBtn = this.makeBtn('CLOSE', 'zdb-btn', () => {
+      this.session.closeMultiplayerLobby();
+      this.forceSync();
+    });
+    natBtns.append(natRetryBtn, natBackBtn);
+    natCard.append(this.natTitleEl, this.natSummaryEl, this.natActionsList, natBtns);
+    this.strictNatModal.append(natCard);
+
+    // 2d. In-Match Peer Disconnect Modal
+    this.peerDisconnectModal = document.createElement('div');
+    this.peerDisconnectModal.className = 'zdb-title-overlay';
+    this.peerDisconnectModal.dataset.testid = 'p2p-disconnect-modal';
+    this.peerDisconnectModal.hidden = true;
+
+    const discCard = document.createElement('div');
+    discCard.className = 'zdb-glass-card zdb-nat-card';
+    const discTitle = document.createElement('h2');
+    discTitle.className = 'zdb-nat-title';
+    discTitle.textContent = 'PEER DISCONNECTED';
+    this.peerDisconnectMsgEl = document.createElement('p');
+    this.peerDisconnectMsgEl.className = 'zdb-tagline';
+    this.peerDisconnectMsgEl.textContent = 'Remote peer left the P2P session.';
+    const discActions = document.createElement('div');
+    discActions.className = 'zdb-summary-actions';
+    const discLeaveBtn = this.makeBtn('RETURN TO TITLE', 'zdb-btn zdb-btn-primary', () => {
+      void this.session.leaveP2pRoom();
+      this.forceSync();
+    });
+    discLeaveBtn.dataset.testid = 'btn-disconnect-return';
+    discActions.append(discLeaveBtn);
+    discCard.append(discTitle, this.peerDisconnectMsgEl, discActions);
+    this.peerDisconnectModal.append(discCard);
 
     // 3. In-Match Top Bar
     this.matchTopBar = document.createElement('div');
@@ -279,12 +589,43 @@ export class HudController {
     sysGroup.append(this.telemetryBtn, this.muteBtn, menuBtn);
     this.matchTopBar.append(resGroup, vaultGroup, sysGroup);
 
-    // 4. Blackwall Meltdown Alert Banner
+    // 4. Alert Banners (Blackwall Meltdown, Desync Warning, P2P Tactical Ping)
     this.meltdownBanner = document.createElement('div');
     this.meltdownBanner.className = 'zdb-meltdown-banner';
     this.meltdownBanner.textContent =
       '⚠ BLACKWALL MELTDOWN ACTIVE — 2× CPU INCOME // -50% FIREWALL ARMOR';
     this.meltdownBanner.hidden = true;
+
+    this.desyncBanner = document.createElement('div');
+    this.desyncBanner.className = 'zdb-meltdown-banner';
+    this.desyncBanner.dataset.testid = 'p2p-desync-banner';
+    this.desyncBanner.hidden = true;
+
+    this.pingBanner = document.createElement('div');
+    this.pingBanner.className = 'zdb-ping-banner';
+    this.pingBanner.dataset.testid = 'p2p-ping-banner';
+    this.pingBanner.hidden = true;
+
+    // 4b. In-Match P2P Tactical Ping Bar
+    this.p2pPingBar = document.createElement('div');
+    this.p2pPingBar.className = 'zdb-simlab-bar';
+    this.p2pPingBar.dataset.testid = 'p2p-ping-bar';
+    this.p2pPingBar.hidden = true;
+    const pingTag = document.createElement('span');
+    pingTag.className = 'zdb-ping-tag';
+    pingTag.textContent = 'P2P PING:';
+    this.p2pPingBar.append(pingTag);
+    for (const pt of PING_LIST) {
+      const b = this.makeBtn(pt, 'zdb-btn zdb-btn-xs', () => {
+        this.session.audio.unlock();
+        if (!this.session.sendTacticalPing(pt)) {
+          this.showToast('Ping rate-limited');
+        }
+        this.forceSync();
+      });
+      b.dataset.testid = `btn-ping-${pt.toLowerCase()}`;
+      this.p2pPingBar.append(b);
+    }
 
     // 5. Public SIM-LAB Control Bar
     this.simLabBar = document.createElement('div');
@@ -386,7 +727,6 @@ export class HudController {
     this.bottomDock = document.createElement('div');
     this.bottomDock.className = 'zdb-bottom-dock';
 
-    // Action row (Meatspace operatives vs Cyberspace daemons + upgrades)
     this.meatActionRow = document.createElement('div');
     this.meatActionRow.className = 'zdb-action-row';
     for (const opType of OPERATIVE_LIST) {
@@ -395,7 +735,7 @@ export class HudController {
         this.session.audio.unlock();
         this.session.issuePlayerCommand({
           type: 'TRAIN_OPERATIVE',
-          playerId: 0,
+          playerId: this.session.getLocalPlayerId(),
           operativeType: opType,
         });
       });
@@ -432,7 +772,7 @@ export class HudController {
         this.session.audio.unlock();
         this.session.issuePlayerCommand({
           type: 'UPGRADE_NODE',
-          playerId: 0,
+          playerId: this.session.getLocalPlayerId(),
           nodeId,
           upgrade: up,
         });
@@ -558,6 +898,9 @@ export class HudController {
     topCluster.append(
       this.matchTopBar,
       this.meltdownBanner,
+      this.desyncBanner,
+      this.pingBanner,
+      this.p2pPingBar,
       this.simLabBar,
       this.replayBar,
       this.telemetryBox
@@ -566,11 +909,29 @@ export class HudController {
     this.root.append(
       topCluster,
       this.titleOverlay,
+      this.p2pLobbyOverlay,
+      this.strictNatModal,
+      this.peerDisconnectModal,
       this.summaryOverlay,
       this.bottomDock,
       this.toastEl
     );
 
+    this.forceSync();
+  }
+
+  /** Pre-fill the Join Room input from a `/join/XXXXXX` deep link, clean URL, and auto-join. */
+  public openDeepLinkJoin(code: string): void {
+    this.p2pJoinInput.value = code;
+    this.lastJoinCodeAttempted = code;
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      const params = new URLSearchParams(window.location.search);
+      params.delete('join');
+      const qs = params.toString();
+      window.history.replaceState(null, '', qs ? `/?${qs}` : '/');
+    }
+    this.session.openMultiplayerLobby();
+    void this.session.joinP2pRoom(code);
     this.forceSync();
   }
 
@@ -590,9 +951,12 @@ export class HudController {
     const mode: SessionMode = this.session.getMode();
     const state = this.session.getState();
     const summary = this.session.getSummary();
+    const p2p = this.session.getP2pLobbySnapshot();
+
     const isTitle = mode === 'TITLE_ATTRACT';
     const isReplay = mode === 'REPLAY';
     const isSimLab = mode === 'SIM_LAB';
+    const isP2pMatch = mode === 'MULTIPLAYER_P2P';
     const showMatchUi = !isTitle;
 
     // Sync callsign once identity resolves asynchronously
@@ -605,21 +969,146 @@ export class HudController {
       this.callsignInput.value = callsign;
     }
 
-    this.titleOverlay.hidden = !isTitle;
+    const showStrictNat = p2p.open && p2p.diagnostic !== null;
+    const showLobby = p2p.open && !showStrictNat && !isP2pMatch;
+    const showPeerDisc = isP2pMatch && p2p.peerDisconnectedInMatch;
+
+    this.titleOverlay.hidden = !isTitle || p2p.open;
+    this.p2pLobbyOverlay.hidden = !showLobby;
+    this.strictNatModal.hidden = !showStrictNat;
+    this.peerDisconnectModal.hidden = !showPeerDisc;
+    if (showPeerDisc && p2p.errorText) {
+      this.setDiffText('discMsg', this.peerDisconnectMsgEl, p2p.errorText);
+    }
     this.matchTopBar.hidden = !showMatchUi;
     this.bottomDock.hidden = !showMatchUi || isReplay || summary !== null;
     this.simLabBar.hidden = (!isSimLab && mode !== 'SOLO_VS_AI') || summary !== null;
+    this.p2pPingBar.hidden = !isP2pMatch || summary !== null;
     this.replayBar.hidden = !isReplay;
     this.summaryOverlay.hidden = summary === null || isTitle || isReplay;
 
+    // --- Sync Strict-NAT Diagnostic Modal ---
+    if (showStrictNat && p2p.diagnostic) {
+      this.setDiffText('natTitle', this.natTitleEl, p2p.diagnostic.title);
+      this.setDiffText('natSummary', this.natSummaryEl, p2p.diagnostic.summary);
+      const actKey = p2p.diagnostic.recommendedActions.join('|');
+      if (this.cache.get('natActs') !== actKey) {
+        this.cache.set('natActs', actKey);
+        this.natActionsList.innerHTML = '';
+        for (const action of p2p.diagnostic.recommendedActions) {
+          const li = document.createElement('li');
+          li.textContent = action;
+          this.natActionsList.append(li);
+        }
+      }
+    }
+
+    // --- Sync Multiplayer P2P Lobby ---
+    if (showLobby) {
+      const inRoom = p2p.status === 'connecting' || p2p.status === 'connected-lobby';
+      const connected = p2p.status === 'connected-lobby';
+      this.p2pSetupSection.hidden = inRoom;
+      this.p2pRoomSection.hidden = !inRoom;
+
+      const badgeText = p2p.signalingClosedAfterP2p
+        ? 'CF FREE STUN P2P • SIGNALING WS CLOSED (0 CLOUD TRAFFIC)'
+        : p2p.status === 'connecting'
+          ? 'HANDSHAKING VIA CF STUN (stun:stun.cloudflare.com:3478)...'
+          : 'READY • PURE STUN (stun:stun.cloudflare.com:3478)';
+      this.setDiffText('p2pBadge', this.p2pStatusBadge, badgeText);
+      this.p2pStatusBadge.classList.toggle('connected', p2p.signalingClosedAfterP2p);
+
+      this.p2pErrorEl.hidden = !p2p.errorText;
+      if (p2p.errorText) {
+        this.setDiffText('p2pErr', this.p2pErrorEl, p2p.errorText);
+      }
+
+      if (inRoom) {
+        const displayCode = p2p.roomCode ? `ZDB-${p2p.roomCode}` : 'CREATING...';
+        this.setDiffText('roomCode', this.p2pRoomCodeEl, displayCode);
+
+        if (p2p.roomCode && this.lastQrCodeRendered !== p2p.roomCode) {
+          this.lastQrCodeRendered = p2p.roomCode;
+          this.p2pQrHost.innerHTML = '';
+          this.p2pQrHost.append(createInviteQrSvg(this.session.getInviteUrl()));
+        }
+
+        // Peer list
+        const peerLines = p2p.players
+          .map((pl) => {
+            const ready = p2p.readyByPlayer.get(pl.playerId) ? 'READY' : 'WAIT';
+            const teamTag = pl.teamId === 0 ? 'CYAN' : 'MAGENTA';
+            return `${pl.callsign ?? `P${pl.playerId}`} [${teamTag}] — ${ready}`;
+          })
+          .join('\n');
+        const peerDisplay =
+          peerLines || 'Waiting for peer to join via room code...';
+        this.setDiffText('peerList', this.p2pPeerListEl, peerDisplay);
+
+        this.p2pMapSelect.hidden = !p2p.isHost;
+        this.p2pStartBtn.hidden = !p2p.isHost;
+        this.p2pStartBtn.disabled = !connected || p2p.players.length < 2;
+        this.p2pReadyBtn.disabled = !connected;
+        this.p2pChatInput.disabled = !connected;
+        this.p2pChatSendBtn.disabled = !connected;
+
+        const ap = this.session.isAutoPilot();
+        this.setDiffText(
+          'p2pAp',
+          this.p2pAutoPilotBtn,
+          ap ? 'AI AUTO-PILOT: ON' : 'AI AUTO-PILOT: OFF'
+        );
+        this.p2pAutoPilotBtn.classList.toggle('active', ap);
+
+        const localReady = p2p.readyByPlayer.get(p2p.localPlayerId) ?? false;
+        this.setDiffText(
+          'p2pReady',
+          this.p2pReadyBtn,
+          localReady ? 'READY ✓' : 'READY'
+        );
+        this.p2pReadyBtn.classList.toggle('active', localReady);
+
+        // Lobby P2P Chat log
+        const chatKey = p2p.chatLog
+          .map((c) => `${c.ts}:${c.playerId}:${c.text}`)
+          .join('\n');
+        if (this.cache.get('p2pChat') !== chatKey) {
+          this.cache.set('p2pChat', chatKey);
+          this.p2pChatLogEl.innerHTML = '';
+          if (p2p.chatLog.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'zdb-chat-empty';
+            empty.textContent = connected
+              ? 'Direct P2P DataChannel open — say hi!'
+              : 'Chat unlocks when P2P DataChannel opens.';
+            this.p2pChatLogEl.append(empty);
+          } else {
+            for (const c of p2p.chatLog) {
+              const row = document.createElement('div');
+              row.className = 'zdb-chat-line';
+              row.textContent = `${c.callsign}: ${c.text}`;
+              this.p2pChatLogEl.append(row);
+            }
+            this.p2pChatLogEl.scrollTop = this.p2pChatLogEl.scrollHeight;
+          }
+        }
+      }
+    }
+
     if (!showMatchUi) return;
 
-    // Top bar economy & clock (state-diffed)
-    const p0 = state.players[0];
-    if (p0) {
-      this.setDiffText('cpu', this.cpuEl, `CPU ${p0.cpu}`);
-      this.setDiffText('bw', this.bwEl, `BW ${p0.usedBandwidth}/${p0.bandwidth}`);
-      this.setDiffText('zday', this.zdayEl, `0-DAY ${p0.zeroDay}`);
+    // Top bar economy & clock (state-diffed) for local player
+    const localPid = this.session.getLocalPlayerId();
+    const localPlayer =
+      state.players.find((p) => p.playerId === localPid) ?? state.players[0];
+    if (localPlayer) {
+      this.setDiffText('cpu', this.cpuEl, `CPU ${localPlayer.cpu}`);
+      this.setDiffText(
+        'bw',
+        this.bwEl,
+        `BW ${localPlayer.usedBandwidth}/${localPlayer.bandwidth}`
+      );
+      this.setDiffText('zday', this.zdayEl, `0-DAY ${localPlayer.zeroDay}`);
     }
 
     const totalSec = Math.floor(state.tick / 20);
@@ -644,8 +1133,31 @@ export class HudController {
       this.vaultFillMag.style.width = `${ex1 * 0.5}%`;
     }
 
-    // Blackwall Meltdown banner
+    // Blackwall Meltdown & Desync & P2P Ping banners
     this.meltdownBanner.hidden = !state.meltdownActive;
+
+    this.desyncBanner.hidden = p2p.desync === null;
+    if (p2p.desync) {
+      this.setDiffText(
+        'desync',
+        this.desyncBanner,
+        `⚠ LOCKSTEP DESYNC AT TICK ${p2p.desync.tick} (LOCAL 0x${(p2p.desync.localHash >>> 0).toString(16)} vs P${p2p.desync.remotePlayerId} 0x${(p2p.desync.remoteHash >>> 0).toString(16)})`
+      );
+    }
+
+    const pingFresh =
+      p2p.lastPing !== null &&
+      performance.now() - p2p.lastPing.receivedAtMs < 4000;
+    this.pingBanner.hidden = !pingFresh;
+    if (pingFresh && p2p.lastPing) {
+      const m = p2p.lastPing.msg;
+      const teamLabel = m.teamId === 0 ? 'CYAN' : 'MAGENTA';
+      this.setDiffText(
+        'pingBanner',
+        this.pingBanner,
+        `📡 P2P PING [${teamLabel} P${m.playerId}]: ${m.pingType} (T${m.tick})`
+      );
+    }
 
     // Net Lens & Meatspace/Cyberspace contextual rows
     const cyber = this.session.scene.isCyberLensActive();
@@ -674,8 +1186,8 @@ export class HudController {
 
     for (const ab of ABILITY_META) {
       const btn = this.abilityBtns.get(ab.id);
-      if (!btn || !p0) continue;
-      const cdTicks = p0.abilityCooldowns[ab.id] ?? 0;
+      if (!btn || !localPlayer) continue;
+      const cdTicks = localPlayer.abilityCooldowns[ab.id] ?? 0;
       const cdSec = Math.ceil(cdTicks / 20);
       const stats = ABILITY_STATS[ab.id];
       const label =
@@ -685,7 +1197,9 @@ export class HudController {
       this.setDiffText(`ab_${ab.id}`, btn, label);
       btn.classList.toggle('active', armed === ab.id);
       btn.disabled =
-        cdTicks > 0 || p0.cpu < stats.cpuCost || p0.zeroDay < stats.zeroDayCost;
+        cdTicks > 0 ||
+        localPlayer.cpu < stats.cpuCost ||
+        localPlayer.zeroDay < stats.zeroDayCost;
     }
 
     // SIM-LAB controls
@@ -731,13 +1245,23 @@ export class HudController {
       const hashHex = (this.session.getStateHash() >>> 0)
         .toString(16)
         .padStart(8, '0');
-      const text = [
+      const parts = [
         `FPS ${perf.fps} (${perf.frameMs} ms)`,
         `DC ${perf.drawCalls} | TRI ${perf.triangles}`,
         `TIER ${perf.qualityTier} (${perf.qualityMode})`,
         `TICK ${state.tick} | HASH 0x${hashHex}`,
-      ].join('  //  ');
-      this.setDiffText('telemetry', this.telemetryBox, text);
+      ];
+      if (isP2pMatch) {
+        parts.push(
+          `P2P_WS ${p2p.signalingClosedAfterP2p ? 'CLOSED' : 'OPEN'} | VERIFIED ${p2p.verifiedHashCount} | DESYNCS ${p2p.desyncCount}`
+        );
+        this.telemetryBox.dataset.checkpoints = JSON.stringify(
+          p2p.checkpointHashes
+        );
+        this.telemetryBox.dataset.verifiedHashes = String(p2p.verifiedHashCount);
+        this.telemetryBox.dataset.desyncCount = String(p2p.desyncCount);
+      }
+      this.setDiffText('telemetry', this.telemetryBox, parts.join('  //  '));
     }
 
     // Post-Match Viral Summary

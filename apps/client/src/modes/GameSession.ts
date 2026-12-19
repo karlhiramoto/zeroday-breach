@@ -1,20 +1,22 @@
 /**
- * GameSession Orchestrator for ZERO DAY BREACH.
+ * GameSession Orchestrator for ZERO DAY BREACH (Phase 1 + Phase 2 P2P WebRTC).
  *
  * Connects:
  * - Deterministic 20 Hz simulation (@zdb/sim)
  * - Dual-layer TacticalAI (SCRIPT_KIDDIE, SYNDICATE, APT_GHOST, CORP_ICE)
- * - LocalLoopbackTransport + Zero-Signup Ed25519 Identity (@zdb/net-protocol)
+ * - LocalLoopbackTransport + Pure STUN WebRtcStunTransport + LockstepSession + Ed25519 Identity (@zdb/net-protocol)
  * - Three.js 3D SceneManager + Procedural AudioSynth
  *
  * Modes:
  * - TITLE_ATTRACT: Live 3D AI-vs-AI battle behind Title Screen (auto Net Lens demo)
  * - SOLO_VS_AI: Player 0 vs AI (with 1-tap Auto-Pilot <-> Manual Takeover)
  * - SIM_LAB: Public AI-vs-AI Spectator (1x/2x/4x/8x, Pause, Step, Personalities, Manual Takeover)
+ * - MULTIPLAYER_P2P: Pure STUN-only WebRTC DataChannel lockstep (0 cloud gameplay relay) + P2P Pings & Chat
  * - REPLAY: Peak Breach Highlight 3D Replay + "Take Over From Here vs. AI"
  */
 
 import {
+  ALL_MAP_IDS,
   AbilityType,
   AiPersonality,
   DaemonType,
@@ -24,6 +26,7 @@ import {
   PeakBreachWindow,
   RecordedCommand,
   ReplayData,
+  SCALE,
   SimEvent,
   SimState,
   TacticalAI,
@@ -37,7 +40,15 @@ import {
 import {
   DEFAULT_IDENTITY_STORAGE_KEY,
   LocalLoopbackTransport,
+  LockstepSession,
+  P2pChatMessage,
+  P2pPingMessage,
+  P2pPingType,
   PlayerIdentity,
+  StrictNatDiagnostic,
+  StrictNatError,
+  TransportPlayerSlot,
+  WebRtcStunTransport,
   getDefaultIdentityStorage,
   loadOrCreateIdentity,
   sanitizeCallsign,
@@ -49,8 +60,20 @@ import type {
   SceneManager,
 } from '../render/SceneManager.js';
 
-export type SessionMode = 'TITLE_ATTRACT' | 'SOLO_VS_AI' | 'SIM_LAB' | 'REPLAY';
+export type SessionMode =
+  | 'TITLE_ATTRACT'
+  | 'SOLO_VS_AI'
+  | 'SIM_LAB'
+  | 'REPLAY'
+  | 'MULTIPLAYER_P2P';
 export type SimSpeed = 1 | 2 | 4 | 8;
+
+export type P2pLobbyStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected-lobby'
+  | 'in-match'
+  | 'error';
 
 export interface MatchSummary {
   mapId: MapId;
@@ -64,7 +87,38 @@ export interface MatchSummary {
   enemiesEliminated: number;
 }
 
+export interface P2pDesyncInfo {
+  tick: number;
+  localHash: number;
+  remoteHash: number;
+  remotePlayerId: number;
+}
+
+export interface P2pLobbySnapshot {
+  open: boolean;
+  status: P2pLobbyStatus;
+  roomCode: string | null;
+  signalingUrl: string;
+  isHost: boolean;
+  localPlayerId: number;
+  localTeamId: number;
+  signalingClosedAfterP2p: boolean;
+  transportState: string;
+  players: readonly TransportPlayerSlot[];
+  readyByPlayer: ReadonlyMap<number, boolean>;
+  chatLog: readonly P2pChatMessage[];
+  diagnostic: StrictNatDiagnostic | null;
+  errorText: string | null;
+  peerDisconnectedInMatch: boolean;
+  desync: P2pDesyncInfo | null;
+  desyncCount: number;
+  checkpointHashes: Readonly<Record<number, string>>;
+  verifiedHashCount: number;
+  lastPing: { msg: P2pPingMessage; receivedAtMs: number } | null;
+}
+
 const TICK_MS = 50; // 20 Hz fixed simulation timestep
+const P2P_CTL_PREFIX = '__ZDB_CTL__:';
 
 function cloneForInterp(state: SimState): SimState {
   return {
@@ -72,6 +126,37 @@ function cloneForInterp(state: SimState): SimState {
     operatives: state.operatives.map((o) => ({ ...o })),
     daemons: state.daemons.map((d) => ({ ...d })),
   };
+}
+
+function resolveDefaultSignalingUrl(): string {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const qp = params.get('signaling');
+    if (qp && qp.trim().length > 0) {
+      return qp.trim();
+    }
+  }
+  const envUrl = (import.meta.env as Record<string, string | undefined>)[
+    'VITE_SIGNALING_URL'
+  ];
+  if (envUrl && envUrl.trim().length > 0) {
+    return envUrl.trim();
+  }
+  return 'http://127.0.0.1:8787';
+}
+
+/** Extract 6-char room code from `^/join/XXXXXX`, `?join=XXXXXX`, or `#join=XXXXXX`. */
+export function parseJoinCodeFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const pathMatch = window.location.pathname.match(/^\/join\/([A-Za-z0-9-]+)\/?$/i);
+  const raw =
+    pathMatch?.[1] ??
+    new URLSearchParams(window.location.search).get('join') ??
+    window.location.hash.match(/join=([A-Za-z0-9-]+)/i)?.[1] ??
+    null;
+  if (!raw) return null;
+  const cleaned = raw.trim().toUpperCase().replace(/^ZDB-/, '');
+  return /^[A-Z0-9]{6}$/.test(cleaned) ? cleaned : null;
 }
 
 export class GameSession {
@@ -99,9 +184,32 @@ export class GameSession {
   private selectedDaemon: DaemonType = 'DDOS';
   private armedAbility: AbilityType | null = null;
 
-  // Transport & command queue
+  // Local loopback transport & command queue
   private transport: LocalLoopbackTransport<GameCommand> | null = null;
   private queuedCommands: GameCommand[] = [];
+
+  // Phase 2 P2P WebRTC + Lockstep state
+  private p2pTransport: WebRtcStunTransport<GameCommand> | null = null;
+  private lockstep: LockstepSession<GameCommand> | null = null;
+  private p2pLobbyOpen = false;
+  private p2pStatus: P2pLobbyStatus = 'idle';
+  private p2pSignalingUrl = resolveDefaultSignalingUrl();
+  private p2pDiagnostic: StrictNatDiagnostic | null = null;
+  private p2pError: string | null = null;
+  private p2pReadyByPlayer = new Map<number, boolean>();
+  private p2pChatLog: P2pChatMessage[] = [];
+  private p2pLastPing: { msg: P2pPingMessage; receivedAtMs: number } | null =
+    null;
+  private p2pDesync: P2pDesyncInfo | null = null;
+  private p2pDesyncCount = 0;
+  private p2pPeerDisconnectedInMatch = false;
+  private p2pCheckpointHashes: Record<number, string> = {};
+  private p2pRemoteHashes = new Map<number, number>();
+  private p2pVerifiedTicks = new Set<number>();
+  private lastP2pAiTick = -1;
+  private p2pBarrierStallMs = 0;
+  private p2pLocalAi: TacticalAI | null = null;
+  private p2pUnsubs: Array<() => void> = [];
 
   // Replay recording & playback
   private recordedCommands: RecordedCommand[] = [];
@@ -193,7 +301,16 @@ export class GameSession {
       const dtMs = Math.min(Math.max(nowMs - this.lastFrameMs, 1), 100);
       this.lastFrameMs = nowMs;
 
-      this.updateSimulation(dtMs);
+      try {
+        this.updateSimulation(dtMs);
+      } catch (err) {
+        console.error('[ZDB] Simulation error:', err);
+        if (this.mode === 'MULTIPLAYER_P2P') {
+          this.handleP2pMatchDisconnect(
+            err instanceof Error ? err.message : 'P2P transport error.'
+          );
+        }
+      }
       const alpha = this.paused ? 1 : Math.min(1, this.accumulatorMs / TICK_MS);
       this.scene.renderFrame(this.prevState, this.currState, alpha, dtMs / 1000);
 
@@ -216,10 +333,11 @@ export class GameSession {
 
     if (this.paused) return;
 
-    this.accumulatorMs += dtMs * this.simSpeed;
-    // Cap catch-up steps per animation frame so 8x stays responsive on mobile
+    const effectiveSpeed = this.mode === 'MULTIPLAYER_P2P' ? 1 : this.simSpeed;
+    this.accumulatorMs += dtMs * effectiveSpeed;
     let steps = 0;
-    const maxSteps = this.simSpeed * 2;
+    const maxSteps = effectiveSpeed * 2;
+    const prevTick = this.currState.tick;
     while (this.accumulatorMs >= TICK_MS && steps < maxSteps) {
       this.stepOneTick();
       this.accumulatorMs -= TICK_MS;
@@ -228,12 +346,85 @@ export class GameSession {
     if (this.accumulatorMs > TICK_MS * 4) {
       this.accumulatorMs = 0;
     }
+
+    // Detect sustained P2P lockstep barrier stalls (10s timeout -> disconnect cleanly)
+    if (
+      this.mode === 'MULTIPLAYER_P2P' &&
+      this.p2pStatus === 'in-match' &&
+      !this.p2pPeerDisconnectedInMatch &&
+      this.p2pDesync === null &&
+      this.currState.winnerTeamId === null
+    ) {
+      if (this.currState.tick > prevTick) {
+        this.p2pBarrierStallMs = 0;
+      } else {
+        this.p2pBarrierStallMs += dtMs;
+        if (this.p2pBarrierStallMs >= 10_000) {
+          this.handleP2pMatchDisconnect(
+            'Peer timed out at lockstep barrier (10s without response).'
+          );
+        }
+      }
+    }
   }
 
   public stepOneTick(): void {
     if (this.currState.winnerTeamId !== null) {
       if (this.mode === 'TITLE_ATTRACT') {
         this.startTitleAttract(this.mapId);
+      }
+      return;
+    }
+
+    // --- Phase 2: Pure STUN WebRTC P2P Lockstep Tick Barrier ---
+    if (this.mode === 'MULTIPLAYER_P2P') {
+      if (
+        !this.lockstep ||
+        this.p2pStatus !== 'in-match' ||
+        this.p2pPeerDisconnectedInMatch ||
+        this.p2pDesync !== null
+      ) {
+        return;
+      }
+
+      // If AI Auto-Pilot (P2P Test) is enabled, run decide() at most once per simulation tick
+      if (
+        this.autoPilot &&
+        this.p2pLocalAi &&
+        this.currState.tick !== this.lastP2pAiTick
+      ) {
+        this.lastP2pAiTick = this.currState.tick;
+        const aiCmds = this.p2pLocalAi.decide(this.currState);
+        for (let i = 0; i < aiCmds.length; i++) {
+          this.lockstep.queueLocalCommand(aiCmds[i]);
+        }
+      }
+
+      const barrier = this.lockstep.tryAdvanceTick();
+      if (!barrier.ready) {
+        return; // Strictly hold at tick barrier until remote peer frame arrives
+      }
+
+      this.prevState = cloneForInterp(this.currState);
+      const execTick = this.currState.tick + 1;
+      for (let i = 0; i < barrier.commands.length; i++) {
+        this.recordedCommands.push({ tick: execTick, cmd: barrier.commands[i] });
+      }
+      const events = stepSimulation(this.currState, [...barrier.commands]);
+      this.handlePostStep(events, true);
+
+      const reported = this.lockstep.reportLocalStateHash(
+        this.currState.tick,
+        this.latestStateHash
+      );
+      if (reported) {
+        const tick = this.currState.tick;
+        const localUint = this.latestStateHash >>> 0;
+        this.p2pCheckpointHashes[tick] = `0x${localUint.toString(16).padStart(8, '0')}`;
+        const remoteHash = this.p2pRemoteHashes.get(tick);
+        if (remoteHash !== undefined && remoteHash === localUint) {
+          this.p2pVerifiedTicks.add(tick);
+        }
       }
       return;
     }
@@ -296,7 +487,7 @@ export class GameSession {
     if (events.length > 0) {
       this.scene.ingestEvents(events);
       if (this.mode !== 'TITLE_ATTRACT') {
-        this.audio.handleEvents(events, 0);
+        this.audio.handleEvents(events, this.getLocalTeamId());
       }
     }
 
@@ -347,9 +538,415 @@ export class GameSession {
     };
   }
 
+  // --- Phase 2: Pure STUN WebRTC Multiplayer Lobby & Match ---
+
+  public openMultiplayerLobby(): void {
+    this.p2pLobbyOpen = true;
+    this.p2pError = null;
+    this.p2pDiagnostic = null;
+  }
+
+  public closeMultiplayerLobby(): void {
+    this.p2pLobbyOpen = false;
+    void this.leaveP2pRoom();
+  }
+
+  public setSignalingUrl(url: string): void {
+    this.p2pSignalingUrl = url.trim() || 'http://127.0.0.1:8787';
+  }
+
+  public async createP2pRoom(mapId: MapId = this.mapId): Promise<void> {
+    this.mapId = mapId;
+    await this.connectP2pRoom(undefined);
+  }
+
+  public async joinP2pRoom(roomCode: string): Promise<void> {
+    const cleaned = roomCode.trim().toUpperCase().replace(/^ZDB-/, '');
+    if (!/^[A-Z0-9]{6}$/.test(cleaned)) {
+      this.p2pStatus = 'error';
+      this.p2pError = 'Enter a valid 6-character room code (e.g. ZDB-7X9K2M).';
+      return;
+    }
+    await this.connectP2pRoom(cleaned);
+  }
+
+  private async connectP2pRoom(roomCode: string | undefined): Promise<void> {
+    await this.teardownP2p();
+    this.p2pLobbyOpen = true;
+    this.p2pStatus = 'connecting';
+    this.p2pError = null;
+    this.p2pDiagnostic = null;
+    this.p2pDesync = null;
+    this.p2pDesyncCount = 0;
+    this.p2pPeerDisconnectedInMatch = false;
+    this.p2pCheckpointHashes = {};
+    this.p2pRemoteHashes.clear();
+    this.p2pVerifiedTicks.clear();
+    this.lastP2pAiTick = -1;
+    this.p2pReadyByPlayer.clear();
+    this.p2pChatLog = [];
+    this.p2pLastPing = null;
+    this.autoPilot = false;
+
+    const transport = new WebRtcStunTransport<GameCommand>({
+      signalingUrl: this.p2pSignalingUrl,
+      roomCode,
+      callsign: this.getCallsign(),
+      expectedPlayers: 2,
+    });
+    this.p2pTransport = transport;
+
+    const unsubDiag = transport.onDiagnostic((diag) => {
+      if (this.p2pTransport !== transport) return;
+      this.p2pDiagnostic = diag;
+      this.p2pStatus = 'error';
+      this.p2pError = diag.summary;
+    });
+
+    const unsubChat = transport.onChat((msg) => {
+      if (this.p2pTransport !== transport) return;
+      if (msg.text.startsWith(P2P_CTL_PREFIX)) {
+        this.handleP2pControlMessage(msg.playerId, msg.text.slice(P2P_CTL_PREFIX.length));
+        return;
+      }
+      this.appendP2pChat(msg);
+    });
+
+    const unsubPing = transport.onPing((msg) => {
+      if (this.p2pTransport !== transport) return;
+      this.handleIncomingP2pPing(msg);
+    });
+
+    const unsubPeerLost = transport.onPeerLost((ev) => {
+      if (this.p2pTransport !== transport) return;
+      this.handleP2pMatchDisconnect(
+        `Peer P${ev.playerId} disconnected (${ev.reason}).`
+      );
+    });
+
+    const unsubHash = transport.onStateHash((frame) => {
+      if (this.p2pTransport !== transport) return;
+      if (frame.playerId === transport.getLocalPlayerId()) return;
+      const curTick = this.currState.tick;
+      if (frame.tick < curTick - 200 || frame.tick > curTick + 62) {
+        return;
+      }
+      const remoteUint = frame.hash >>> 0;
+      this.p2pRemoteHashes.set(frame.tick, remoteUint);
+      const minKeep = curTick - 200;
+      for (const oldTick of this.p2pRemoteHashes.keys()) {
+        if (oldTick < minKeep) {
+          this.p2pRemoteHashes.delete(oldTick);
+        }
+      }
+      const localHex = this.p2pCheckpointHashes[frame.tick];
+      if (
+        localHex !== undefined &&
+        localHex === `0x${remoteUint.toString(16).padStart(8, '0')}`
+      ) {
+        this.p2pVerifiedTicks.add(frame.tick);
+      }
+    });
+
+    this.p2pUnsubs.push(unsubDiag, unsubChat, unsubPing, unsubPeerLost, unsubHash);
+
+    try {
+      await transport.connect();
+      if (this.p2pTransport !== transport || this.disposed) return;
+
+      // Direct P2P DataChannel is now OPEN and signaling WebSocket is CLOSED!
+      this.p2pStatus = 'connected-lobby';
+      this.p2pReadyByPlayer.set(transport.getLocalPlayerId(), false);
+      this.audio.playNodeCaptured(true);
+    } catch (err) {
+      if (this.p2pTransport !== transport || this.disposed) return;
+      this.p2pStatus = 'error';
+      if (err instanceof StrictNatError) {
+        this.p2pDiagnostic = err.diagnostic;
+        this.p2pError = err.diagnostic.summary;
+      } else {
+        this.p2pError =
+          err instanceof Error ? err.message : 'Failed to connect P2P room.';
+      }
+    }
+  }
+
+  private handleP2pMatchDisconnect(reason: string): void {
+    this.lockstep?.dispose();
+    this.lockstep = null;
+    this.p2pStatus = 'error';
+    this.p2pError = reason;
+    this.p2pBarrierStallMs = 0;
+    const t = this.p2pTransport;
+    if (t && t.getState() === 'connected') {
+      void t.disconnect();
+    }
+    if (this.mode === 'MULTIPLAYER_P2P') {
+      this.p2pPeerDisconnectedInMatch = true;
+      this.paused = true;
+    } else {
+      this.p2pLobbyOpen = true;
+    }
+  }
+
+  private handleP2pControlMessage(fromPlayerId: number, payload: string): void {
+    const parts = payload.split(':');
+    const cmd = parts[0];
+    if (cmd === 'READY') {
+      const isReady = parts[1] === '1';
+      this.p2pReadyByPlayer.set(fromPlayerId, isReady);
+    } else if (cmd === 'START') {
+      // Only Host (playerId 0) may start the match, and only while in connected-lobby with >= 2 peers
+      if (fromPlayerId !== 0) return;
+      if (this.p2pStatus !== 'connected-lobby') return;
+      const t = this.p2pTransport;
+      if (!t || t.getPlayers().length < 2) return;
+      const candidateMap = parts[1] as MapId;
+      if (!ALL_MAP_IDS.includes(candidateMap)) return;
+      const seed = Number.parseInt(parts[2] ?? '1337', 10) || 1337;
+      this.launchP2pLockstepMatch(candidateMap, seed);
+    }
+  }
+
+  public toggleP2pReady(): boolean {
+    const t = this.p2pTransport;
+    if (!t || t.getState() !== 'connected') return false;
+    const pid = t.getLocalPlayerId();
+    const next = !(this.p2pReadyByPlayer.get(pid) ?? false);
+    const sent = t.sendChat(`${P2P_CTL_PREFIX}READY:${next ? '1' : '0'}`);
+    if (!sent) return false;
+    this.p2pReadyByPlayer.set(pid, next);
+    return true;
+  }
+
+  public startP2pMatchAsHost(mapId: MapId = this.mapId): boolean {
+    const t = this.p2pTransport;
+    if (
+      !t ||
+      t.getState() !== 'connected' ||
+      !t.getIsHost() ||
+      this.p2pStatus !== 'connected-lobby' ||
+      t.getPlayers().length < 2 ||
+      !ALL_MAP_IDS.includes(mapId)
+    ) {
+      return false;
+    }
+    const seed = (Date.now() & 0xffffff) || 7331;
+    const sent = t.sendChat(`${P2P_CTL_PREFIX}START:${mapId}:${seed}`);
+    if (!sent) return false;
+    this.launchP2pLockstepMatch(mapId, seed);
+    return true;
+  }
+
+  private launchP2pLockstepMatch(mapId: MapId, seed: number): void {
+    const t = this.p2pTransport;
+    if (!t || t.getState() !== 'connected') return;
+
+    this.lockstep?.dispose();
+    const players = t.getPlayers();
+    const playerIds = players.map((p) => p.playerId);
+    const localPlayerId = t.getLocalPlayerId();
+    const localTeamId = t.getLocalTeamId();
+
+    this.p2pDesync = null;
+    this.p2pDesyncCount = 0;
+    this.p2pPeerDisconnectedInMatch = false;
+    this.p2pCheckpointHashes = {};
+    this.p2pRemoteHashes.clear();
+    this.p2pVerifiedTicks.clear();
+    this.lastP2pAiTick = -1;
+    this.p2pBarrierStallMs = 0;
+    this.p2pStatus = 'in-match';
+    this.p2pLobbyOpen = false;
+    this.mode = 'MULTIPLAYER_P2P';
+    this.simSpeed = 1;
+    this.paused = false;
+    this.scene.setCyberLens(false);
+
+    this.p2pLocalAi = new TacticalAI(
+      localTeamId,
+      localPlayerId,
+      localTeamId === 0 ? this.cyanAiPersonality : this.magentaAiPersonality
+    );
+
+    this.resetMatch(mapId, seed);
+
+    this.lockstep = new LockstepSession<GameCommand>(t, {
+      localPlayerId,
+      playerIds: playerIds.length >= 2 ? playerIds : [0, 1],
+      inputDelayTicks: 2,
+      hashIntervalTicks: 20,
+      onDesync: (tick, localHash, remoteHash, remotePlayerId) => {
+        this.p2pDesyncCount++;
+        this.p2pDesync = { tick, localHash, remoteHash, remotePlayerId };
+        this.paused = true;
+        this.audio.playMeltdownKlaxon();
+      },
+    });
+  }
+
+  public sendP2pChat(rawText: string): boolean {
+    const t = this.p2pTransport;
+    if (!t || t.getState() !== 'connected') return false;
+    const trimmed = rawText.trim();
+    if (!trimmed || trimmed.startsWith(P2P_CTL_PREFIX)) return false;
+    const sent = t.sendChat(trimmed);
+    if (sent) {
+      this.appendP2pChat({
+        kind: 'CHAT',
+        playerId: t.getLocalPlayerId(),
+        callsign: this.getCallsign(),
+        text: trimmed.slice(0, 160),
+        ts: Date.now(),
+      });
+    }
+    return sent;
+  }
+
+  private appendP2pChat(msg: P2pChatMessage): void {
+    this.p2pChatLog.push(msg);
+    if (this.p2pChatLog.length > 30) {
+      this.p2pChatLog.shift();
+    }
+  }
+
+  public sendTacticalPing(pingType: P2pPingType): boolean {
+    const t = this.p2pTransport;
+    if (!t || t.getState() !== 'connected') return false;
+    const localTeam = t.getLocalTeamId();
+
+    // Pick meaningful tactical arena coordinate for the ping
+    let px = 32 * SCALE;
+    let py = 20 * SCALE;
+    if (pingType === 'BREACH') {
+      const enemyCore = this.currState.nodes.find(
+        (n) => n.type === 'ROOT_CORE' && n.teamId !== localTeam
+      );
+      if (enemyCore) {
+        px = enemyCore.x;
+        py = enemyCore.y;
+      }
+    } else if (pingType === 'DEFEND') {
+      const myCore = this.currState.nodes.find(
+        (n) => n.type === 'ROOT_CORE' && n.teamId === localTeam
+      );
+      if (myCore) {
+        px = myCore.x;
+        py = myCore.y;
+      }
+    } else if (pingType === 'VAULT') {
+      const vault = this.currState.nodes.find((n) => n.type === 'AIRGAP_VAULT');
+      if (vault) {
+        px = vault.x;
+        py = vault.y;
+      }
+    }
+
+    const sent = t.sendPing(this.currState.tick, pingType, px, py);
+    if (sent) {
+      this.handleIncomingP2pPing({
+        kind: 'PING',
+        tick: this.currState.tick,
+        playerId: t.getLocalPlayerId(),
+        teamId: localTeam,
+        pingType,
+        x: px,
+        y: py,
+      });
+    }
+    return sent;
+  }
+
+  private handleIncomingP2pPing(msg: P2pPingMessage): void {
+    this.p2pLastPing = { msg, receivedAtMs: performance.now() };
+    this.audio.playDaemonImpact(false);
+    // Render a crisp 3D tactical shockwave ring at the ping location
+    this.scene.ingestEvents([
+      {
+        type: 'ABILITY_CAST',
+        tick: this.currState.tick,
+        ability:
+          msg.pingType === 'BREACH'
+            ? 'ZERO_DAY_HIJACK'
+            : msg.pingType === 'DEFEND'
+              ? 'AIR_GAP_ISOLATE'
+              : msg.pingType === 'VAULT'
+                ? 'EMP_OVERLOAD'
+                : 'PACKET_SNIFFER',
+        teamId: msg.teamId,
+        x: msg.x,
+        y: msg.y,
+        radius: 5 * SCALE,
+      },
+    ]);
+  }
+
+  public async leaveP2pRoom(): Promise<void> {
+    await this.teardownP2p();
+    if (this.mode === 'MULTIPLAYER_P2P') {
+      this.startTitleAttract(this.mapId);
+    }
+  }
+
+  private async teardownP2p(): Promise<void> {
+    this.lockstep?.dispose();
+    this.lockstep = null;
+    for (const unsub of this.p2pUnsubs) {
+      unsub();
+    }
+    this.p2pUnsubs.length = 0;
+    const t = this.p2pTransport;
+    this.p2pTransport = null;
+    if (t) {
+      await t.disconnect();
+    }
+    this.p2pStatus = 'idle';
+    this.p2pLocalAi = null;
+    this.p2pReadyByPlayer.clear();
+  }
+
+  public getP2pLobbySnapshot(): P2pLobbySnapshot {
+    const t = this.p2pTransport;
+    return {
+      open: this.p2pLobbyOpen,
+      status: this.p2pStatus,
+      roomCode: t?.getRoomCode() ?? null,
+      signalingUrl: this.p2pSignalingUrl,
+      isHost: t?.getIsHost() ?? false,
+      localPlayerId: t?.getLocalPlayerId() ?? 0,
+      localTeamId: t?.getLocalTeamId() ?? 0,
+      signalingClosedAfterP2p: t?.isSignalingClosedAfterP2p() ?? false,
+      transportState: t?.getState() ?? 'idle',
+      players: t?.getPlayers() ?? [],
+      readyByPlayer: this.p2pReadyByPlayer,
+      chatLog: this.p2pChatLog,
+      diagnostic: this.p2pDiagnostic,
+      errorText: this.p2pError,
+      peerDisconnectedInMatch: this.p2pPeerDisconnectedInMatch,
+      desync: this.p2pDesync,
+      desyncCount: this.p2pDesyncCount,
+      checkpointHashes: this.p2pCheckpointHashes,
+      verifiedHashCount: this.p2pVerifiedTicks.size,
+      lastPing: this.p2pLastPing,
+    };
+  }
+
+  public getInviteUrl(): string {
+    const code = this.p2pTransport?.getRoomCode();
+    if (!code || typeof window === 'undefined') return '';
+    const base = window.location.origin;
+    const qs =
+      this.p2pSignalingUrl !== 'http://127.0.0.1:8787'
+        ? `?signaling=${encodeURIComponent(this.p2pSignalingUrl)}`
+        : '';
+    return `${base}/join/${code}${qs}`;
+  }
+
   // --- Mode Transitions ---
 
   public startTitleAttract(mapId: MapId = this.mapId): void {
+    void this.teardownP2p();
+    this.p2pLobbyOpen = false;
     this.mode = 'TITLE_ATTRACT';
     this.autoPilot = true;
     this.simSpeed = 1;
@@ -363,6 +960,8 @@ export class GameSession {
     mapId: MapId = this.mapId,
     opponentAi: AiPersonality = this.magentaAiPersonality
   ): void {
+    void this.teardownP2p();
+    this.p2pLobbyOpen = false;
     this.mode = 'SOLO_VS_AI';
     this.magentaAiPersonality = opponentAi;
     this.magentaAi.personality = opponentAi;
@@ -378,6 +977,8 @@ export class GameSession {
     cyanAi: AiPersonality = this.cyanAiPersonality,
     magentaAi: AiPersonality = this.magentaAiPersonality
   ): void {
+    void this.teardownP2p();
+    this.p2pLobbyOpen = false;
     this.mode = 'SIM_LAB';
     this.cyanAiPersonality = cyanAi;
     this.magentaAiPersonality = magentaAi;
@@ -400,7 +1001,6 @@ export class GameSession {
     this.simSpeed = 1;
     this.armedAbility = null;
 
-    // Fast-forward deterministically to Peak Breach startTick
     const state = createInitialState(decoded.config);
     let cursor = 0;
     const targetStart = Math.max(0, this.activePeakWindow.startTick);
@@ -470,9 +1070,34 @@ export class GameSession {
 
   // --- Commands & Controls ---
 
+  public getLocalPlayerId(): number {
+    if (this.mode === 'MULTIPLAYER_P2P' && this.p2pTransport) {
+      return this.p2pTransport.getLocalPlayerId();
+    }
+    return 0;
+  }
+
+  public getLocalTeamId(): number {
+    if (this.mode === 'MULTIPLAYER_P2P' && this.p2pTransport) {
+      return this.p2pTransport.getLocalTeamId();
+    }
+    return 0;
+  }
+
   public issuePlayerCommand(cmd: GameCommand): void {
     if (this.mode === 'TITLE_ATTRACT' || this.mode === 'REPLAY') return;
-    // Automatically hand control to user if they issue a direct command during Auto-Pilot
+
+    if (this.mode === 'MULTIPLAYER_P2P') {
+      if (!this.lockstep || this.p2pStatus !== 'in-match') return;
+      const localPid = this.getLocalPlayerId();
+      const stampedCmd: GameCommand = { ...cmd, playerId: localPid };
+      if (this.autoPilot) {
+        this.autoPilot = false;
+      }
+      this.lockstep.queueLocalCommand(stampedCmd);
+      return;
+    }
+
     if (this.autoPilot && cmd.playerId === 0) {
       this.autoPilot = false;
     }
@@ -486,14 +1111,16 @@ export class GameSession {
   public rallyAllOperatives(): void {
     const vault = this.currState.nodes.find((n) => n.type === 'AIRGAP_VAULT');
     if (!vault) return;
+    const teamId = this.getLocalTeamId();
+    const playerId = this.getLocalPlayerId();
     const ids = this.currState.operatives
-      .filter((o) => o.teamId === 0 && o.hp > 0)
+      .filter((o) => o.teamId === teamId && o.hp > 0)
       .map((o) => o.id);
     if (ids.length === 0) return;
     this.selectedOperativeIds = ids;
     this.issuePlayerCommand({
       type: 'MOVE_OPERATIVES',
-      playerId: 0,
+      playerId,
       operativeIds: ids,
       targetX: vault.x,
       targetY: vault.y,
@@ -669,10 +1296,6 @@ export class GameSession {
       return Promise.resolve('Clip capture unsupported in this browser.');
     }
 
-    if (this.clipStopTimer !== null) {
-      window.clearTimeout(this.clipStopTimer);
-      this.clipStopTimer = null;
-    }
     if (this.activeRecorder && this.activeRecorder.state === 'recording') {
       return Promise.resolve('Already recording clip...');
     }
@@ -760,6 +1383,7 @@ export class GameSession {
         // Ignore stop errors during teardown
       }
     }
+    void this.teardownP2p();
     if (this.transport) {
       void this.transport.disconnect();
       this.transport = null;
