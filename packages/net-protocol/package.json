@@ -11,5 +11,8 @@
   "dependencies": {
     "@zdb/sim": "*"
   },
-  "scripts": {}
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  }
 }
