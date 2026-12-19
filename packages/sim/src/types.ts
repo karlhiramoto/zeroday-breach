@@ -21,11 +21,14 @@ export type MapId =
   | 'BLACKWALL_DATACENTER'
   | 'AIR_GAP_CITADEL';
 
+export type GameMode = 'SKIRMISH' | 'RED_VS_BLUE' | 'COOP_VS_AI';
+
 export type VictoryReason =
   | 'NONE'
   | 'ROOT_CORE_BREACH'
   | 'VAULT_EXFILTRATION'
-  | 'TIME_LIMIT_SCORE';
+  | 'TIME_LIMIT_SCORE'
+  | 'SOC_CONTAINMENT';
 
 /** Tile occupancy values for the 64x40 tactical grid. */
 export const TILE_WALKABLE = 0;
@@ -313,10 +316,11 @@ export interface PlayerSlotConfig {
 export interface MatchConfig {
   mapId: MapId;
   seed: number;
+  mode?: GameMode;
   players?: PlayerSlotConfig[];
   /** Override tick for Blackwall Meltdown (default 7200 = 06:00 at 20Hz). */
   meltdownTick?: number;
-  /** Maximum match duration in ticks (default 14400 = 12:00). */
+  /** Maximum match duration in ticks (default 14400 = 12:00; 7200 for RED_VS_BLUE). */
   maxTicks?: number;
 }
 
@@ -325,6 +329,7 @@ export interface SimState {
   seed: number;
   rngState: number;
   mapId: MapId;
+  mode: GameMode;
   gridWidth: number;
   gridHeight: number;
   /** Walkability grid: 0 = walkable, 1 = blocked building. */

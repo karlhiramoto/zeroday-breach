@@ -254,6 +254,7 @@ export function runSoakSuite(matchCount: number = 40, baseSeed: number = 1337): 
     ROOT_CORE_BREACH: 0,
     VAULT_EXFILTRATION: 0,
     TIME_LIMIT_SCORE: 0,
+    SOC_CONTAINMENT: 0,
   };
 
   for (let i = 0; i < matchCount; i++) {
