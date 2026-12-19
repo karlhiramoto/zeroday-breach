@@ -1,0 +1,27 @@
+{
+  "name": "@zdb/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Capacitor native Android & iOS wrapper for ZERO DAY BREACH (Offline Local LAN + BLE GATT + WebRTC P2P)",
+  "scripts": {
+    "build:web": "npm run build --prefix ..",
+    "sync": "cap sync",
+    "sync:android": "cap sync android",
+    "sync:ios": "cap sync ios",
+    "open:android": "cap open android",
+    "open:ios": "cap open ios",
+    "doctor": "cap doctor"
+  },
+  "dependencies": {
+    "@capacitor-community/bluetooth-le": "^6.1.0",
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/haptics": "^6.0.2",
+    "@capacitor/ios": "^6.2.0",
+    "@capacitor/share": "^6.0.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0",
+    "typescript": "^5.7.2"
+  }
+}

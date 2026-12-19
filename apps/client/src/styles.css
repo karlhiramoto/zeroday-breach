@@ -177,6 +177,45 @@ h3 {
   color: var(--emerald);
 }
 
+.zdb-cascade-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.zdb-cascade-step {
+  flex: 1 1 120px;
+  padding: 0.25rem 0.45rem;
+  border-radius: 5px;
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-align: center;
+  border: 1px solid var(--border-subtle);
+  background: rgba(5, 9, 18, 0.72);
+  color: var(--text-muted);
+}
+
+.zdb-cascade-step.ready {
+  border-color: rgba(0, 240, 255, 0.38);
+  color: var(--cyan);
+}
+
+.zdb-cascade-step.selected {
+  border-color: rgba(0, 255, 157, 0.58);
+  background: rgba(0, 255, 157, 0.12);
+  color: var(--emerald);
+}
+
+.zdb-lobby-tabs {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.zdb-lobby-tabs > .zdb-btn {
+  flex: 1 1 0;
+}
+
 .zdb-p2p-error {
   padding: 0.4rem 0.6rem;
   border-radius: 6px;

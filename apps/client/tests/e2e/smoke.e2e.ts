@@ -132,3 +132,53 @@ for (const vp of VIEWPORTS) {
     expect(pageErrors, `Page errors: ${pageErrors.join('; ')}`).toEqual([]);
   });
 }
+
+test('Phase 3 Transport Cascade bar and Nearby (LAN / BLE) tab render cleanly on Web PWA', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(msg.text());
+  });
+  page.on('pageerror', (err) => errors.push(err.message));
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/', { waitUntil: 'networkidle' });
+
+  await page.getByTestId('btn-multiplayer-p2p').click();
+  await expect(page.getByTestId('p2p-lobby-overlay')).toBeVisible();
+
+  // Verify Transport Cascade Bar displays LAN -> BLE -> CF STUN
+  const cascade = page.getByTestId('transport-cascade-bar');
+  await expect(cascade).toBeVisible();
+  await expect(cascade).toContainText('1. LOCAL LAN (NATIVE APP ONLY)');
+  await expect(cascade).toContainText('2. BLE GATT (NATIVE APP ONLY)');
+  await expect(cascade).toContainText('3. CF FREE STUN (ACTIVE)');
+
+  // Open NEARBY (LAN / BLE) tab and verify dynamic zdb-lan:// decode + QR + Auto-Fallback
+  await page.getByTestId('tab-p2p-nearby').click();
+  const nearbyPanel = page.getByTestId('p2p-nearby-panel');
+  await expect(nearbyPanel).toBeVisible();
+  await expect(page.getByTestId('lan-qr-preview')).toBeHidden();
+
+  // Invalid LAN QR payload -> error toast, QR remains hidden
+  await page.getByTestId('input-lan-qr').fill('http://evil.example.com:80');
+  await page.getByTestId('btn-connect-lan').click();
+  await expect(page.getByRole('status')).toContainText('Invalid zdb-lan://');
+  await expect(page.getByTestId('lan-qr-preview')).toBeHidden();
+
+  // Valid local LAN payload -> decodes cleanly and renders scannable QR preview
+  await page.getByTestId('input-lan-qr').fill('zdb-lan://192.168.1.42:7777');
+  await page.getByTestId('btn-connect-lan').click();
+  await expect(page.getByTestId('lan-qr-preview')).toBeVisible();
+  await expect(page.getByTestId('lan-qr-preview')).toContainText(
+    'zdb-lan://192.168.1.42:7777'
+  );
+  await expect(page.getByRole('status')).toContainText('192.168.1.42:7777');
+
+  await page.getByTestId('btn-nearby-fallback-stun').click();
+  await expect(nearbyPanel).toBeHidden();
+  await expect(page.getByTestId('btn-create-room')).toBeVisible();
+
+  expect(errors, `Browser errors: ${errors.join('; ')}`).toEqual([]);
+});
