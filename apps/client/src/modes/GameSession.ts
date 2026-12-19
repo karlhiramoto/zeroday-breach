@@ -495,8 +495,11 @@ export class GameSession {
       for (let i = 0; i < allyCmds.length; i++) frameCmds.push(allyCmds[i]);
     }
 
-    const enemyCmds = this.magentaAi.decide(this.currState);
-    for (let i = 0; i < enemyCmds.length; i++) frameCmds.push(enemyCmds[i]);
+    // Hold enemy AI while the 5-step interactive tutorial is active so new players aren't rushed
+    if (!this.tutorial.isActive()) {
+      const enemyCmds = this.magentaAi.decide(this.currState);
+      for (let i = 0; i < enemyCmds.length; i++) frameCmds.push(enemyCmds[i]);
+    }
 
     const execTick = this.currState.tick + 1;
     for (let i = 0; i < frameCmds.length; i++) {

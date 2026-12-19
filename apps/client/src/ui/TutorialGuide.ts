@@ -92,6 +92,10 @@ export class TutorialGuide {
     this.donePersisted = readPersistedDone();
   }
 
+  public isActive(): boolean {
+    return this.active;
+  }
+
   /** Start automatically if this is the player's first interactive Solo match. */
   public startIfFirstTime(): void {
     if (this.donePersisted) {

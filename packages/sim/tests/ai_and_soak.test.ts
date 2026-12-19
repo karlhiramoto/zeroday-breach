@@ -120,4 +120,20 @@ describe('Dual-Layer Tactical AI & Bulk AI-vs-AI Soak QA', () => {
     expect(seenTypes.has('UPGRADE_NODE')).toBe(true);
     expect(seenTypes.has('USE_ABILITY')).toBe(true);
   });
+
+  it('does not waste ZERO_DAY_HIJACK during opening 6s grace window or on uncontested turrets', () => {
+    const state = createInitialState({
+      mapId: 'NEO_SHIBUYA_ROOFTOP',
+      seed: 12345,
+    });
+    // Run opening 119 ticks (~6s) — AI must NOT fire ZERO_DAY_HIJACK on uncontested turrets
+    for (let t = 1; t <= 119; t++) {
+      const c1 = decideCommands(state, 1, 1, 'APT_GHOST');
+      const hijackCmd = c1.find(
+        (c) => c.type === 'USE_ABILITY' && c.ability === 'ZERO_DAY_HIJACK'
+      );
+      expect(hijackCmd).toBeUndefined();
+      stepSimulation(state, c1);
+    }
+  });
 });
