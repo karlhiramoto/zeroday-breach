@@ -165,6 +165,128 @@ h3 {
   color: var(--text-primary);
 }
 
+/* --- Interactive Tutorial Banner, Floating 3D Callouts, Role Sub-Labels & Help Modal --- */
+.zdb-tutorial-banner {
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: min(92vw, 680px);
+  padding: 0.38rem 0.72rem;
+  border-radius: 7px;
+  border: 1px solid var(--cyan);
+  background: rgba(5, 16, 30, 0.9);
+  box-shadow: 0 0 18px rgba(0, 240, 255, 0.28);
+  color: var(--text-primary);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.zdb-tutorial-banner.complete {
+  border-color: var(--emerald);
+  background: rgba(5, 30, 22, 0.92);
+  color: var(--emerald);
+}
+
+.zdb-tutorial-text {
+  line-height: 1.35;
+}
+
+.zdb-world-labels {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.zdb-world-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0.14rem 0.42rem;
+  border-radius: 4px;
+  background: rgba(5, 9, 18, 0.78);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.58rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.zdb-wl-cyan {
+  border-color: rgba(0, 240, 255, 0.6);
+  color: var(--cyan);
+}
+
+.zdb-wl-magenta {
+  border-color: rgba(255, 42, 133, 0.6);
+  color: var(--magenta);
+}
+
+.zdb-wl-gold {
+  border-color: rgba(255, 184, 0, 0.75);
+  color: var(--amber);
+  box-shadow: 0 0 10px rgba(255, 184, 0, 0.25);
+}
+
+.zdb-wl-amber {
+  border-color: rgba(255, 184, 0, 0.7);
+  background: rgba(48, 28, 4, 0.86);
+  color: #ffe08a;
+}
+
+.zdb-btn-role {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.08rem;
+  line-height: 1.1;
+}
+
+.zdb-btn-main {
+  font-size: 0.64rem;
+  font-weight: 700;
+}
+
+.zdb-btn-sub {
+  font-size: 0.52rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+
+.zdb-help-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.zdb-help-box {
+  padding: 0.45rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(5, 9, 18, 0.72);
+}
+
+.zdb-help-heading {
+  font-size: 0.66rem;
+  font-weight: 800;
+  color: var(--cyan);
+  letter-spacing: 0.08em;
+  margin-bottom: 0.2rem;
+}
+
+.zdb-help-text {
+  margin: 0;
+  font-size: 0.68rem;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
 /* --- Phase 2 Multiplayer P2P Lobby & Strict-NAT Modal --- */
 .zdb-lobby-card,
 .zdb-nat-card {

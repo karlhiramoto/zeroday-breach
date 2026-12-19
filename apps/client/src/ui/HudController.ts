@@ -65,12 +65,35 @@ const MAP_LABELS: Record<MapId, string> = {
   AIR_GAP_CITADEL: 'AIR-GAP CITADEL',
 };
 
-const ABILITY_META: Array<{ id: AbilityType; label: string; short: string }> = [
-  { id: 'EMP_OVERLOAD', label: 'EMP OVERLOAD', short: 'EMP' },
-  { id: 'ZERO_DAY_HIJACK', label: 'ZERO-DAY HIJACK', short: 'HIJACK' },
-  { id: 'PACKET_SNIFFER', label: 'PACKET SNIFFER', short: 'SNIFF' },
-  { id: 'AIR_GAP_ISOLATE', label: 'AIR-GAP ISOLATE', short: 'ISOLATE' },
+const ABILITY_META: Array<{ id: AbilityType; label: string; short: string; role: string }> = [
+  { id: 'EMP_OVERLOAD', label: 'EMP OVERLOAD', short: 'EMP', role: 'STUN' },
+  { id: 'ZERO_DAY_HIJACK', label: 'ZERO-DAY HIJACK', short: 'HIJACK', role: 'FLIP TURRET' },
+  { id: 'PACKET_SNIFFER', label: 'PACKET SNIFFER', short: 'SNIFF', role: 'REVEAL' },
+  { id: 'AIR_GAP_ISOLATE', label: 'AIR-GAP ISOLATE', short: 'ISOLATE', role: 'IMMUNE' },
 ];
+
+const OPERATIVE_ROLES: Record<OperativeType, { short: string; role: string }> = {
+  NETRUNNER: { short: 'NETRUNNER', role: 'VAULT 2x' },
+  ENFORCER: { short: 'ENFORCER', role: 'TANK' },
+  RIGGER: { short: 'RIGGER', role: 'REPAIR' },
+  GHOST: { short: 'GHOST', role: 'STEALTH' },
+};
+
+const DAEMON_ROLES: Record<DaemonType, { short: string; role: string }> = {
+  DDOS: { short: 'DDOS', role: 'SHIELD DMG' },
+  TROJAN: { short: 'TROJAN', role: 'STEALTH' },
+  RANSOMWARE: { short: 'RANSOM', role: 'FREEZE' },
+  PATCHER: { short: 'PATCH', role: 'HEAL' },
+};
+
+const UPGRADE_ROLES: Record<Exclude<NodeUpgrade, 'NONE'>, string> = {
+  FIREWALL: 'ARMOR',
+  IDS: 'SCANNER',
+  HONEYPOT: 'TRAP',
+  FAB: 'SPAWN',
+};
+
+const WORLD_LABEL_POOL_SIZE = 16;
 
 const OPERATIVE_LIST: OperativeType[] = ['NETRUNNER', 'ENFORCER', 'RIGGER', 'GHOST'];
 const DAEMON_LIST: DaemonType[] = ['DDOS', 'TROJAN', 'RANSOMWARE', 'PATCHER'];
@@ -106,7 +129,14 @@ export class HudController {
   private readonly fortressSlotsEl: HTMLDivElement;
   private readonly fortressPublishedEl: HTMLDivElement;
   private readonly fortressLoadInput: HTMLInputElement;
-  private activeModal: 'none' | 'daily' | 'fortress' = 'none';
+  private readonly helpModal: HTMLDivElement;
+  private readonly tutorialBanner: HTMLDivElement;
+  private readonly tutorialTextEl: HTMLSpanElement;
+  private readonly tutorialSkipBtn: HTMLButtonElement;
+  private readonly worldLabelsLayer: HTMLDivElement;
+  private readonly worldLabelPool: HTMLDivElement[] = [];
+  private activeModal: 'none' | 'daily' | 'fortress' | 'help' = 'none';
+  private pausedByHelp = false;
   private activeDailyBriefing: DailyOpConfig | null = null;
   private fortressUpgrades: Record<string, NodeUpgrade> = {};
   private readonly matchTopBar: HTMLDivElement;
@@ -348,6 +378,12 @@ export class HudController {
     });
     simLabBtn.dataset.testid = 'btn-sim-lab';
 
+    const titleHelpBtn = this.makeBtn('? HOW TO PLAY', 'zdb-btn', () => {
+      this.session.audio.unlock();
+      this.openHelpModal();
+    });
+    titleHelpBtn.dataset.testid = 'btn-help-title';
+
     titleActions.append(
       playBtn,
       rvbBtn,
@@ -355,7 +391,8 @@ export class HudController {
       dailyBtn,
       fortressBtn,
       p2pBtn,
-      simLabBtn
+      simLabBtn,
+      titleHelpBtn
     );
     titleCard.append(h1, tagline, callsignRow, configGrid, titleActions);
     this.titleOverlay.append(titleCard);
@@ -528,6 +565,105 @@ export class HudController {
     );
     this.fortressModal.append(fortCard);
     this.rebuildFortressSlotPickers();
+
+    // 2g. 1-Tap ? HOW TO PLAY Quick-Reference Modal
+    this.helpModal = document.createElement('div');
+    this.helpModal.className = 'zdb-title-overlay';
+    this.helpModal.dataset.testid = 'help-modal';
+    this.helpModal.hidden = true;
+
+    const helpCard = document.createElement('div');
+    helpCard.className = 'zdb-glass-card zdb-lobby-card';
+    const helpHead = document.createElement('div');
+    helpHead.className = 'zdb-lobby-header';
+    const helpTitle = document.createElement('h2');
+    helpTitle.className = 'zdb-summary-title';
+    helpTitle.textContent = 'HOW TO PLAY // ZERO DAY BREACH';
+    const closeHelpX = this.makeBtn('CLOSE', 'zdb-btn zdb-btn-xs', () => {
+      this.closeHelpModal();
+    });
+    helpHead.append(helpTitle, closeHelpX);
+
+    const helpBody = document.createElement('div');
+    helpBody.className = 'zdb-help-grid';
+    const sections: Array<[string, string]> = [
+      [
+        '2 WAYS TO WIN',
+        'Hold the gold AIR-GAPPED VAULT with Operatives until Exfiltration hits 100% — OR destroy the ENEMY CORE. At 06:00, Blackwall Meltdown doubles CPU & halves Firewalls.',
+      ],
+      [
+        'MEATSPACE (STREET SQUADS)',
+        'Tap ground to move selected Cyan Operatives (double-tap to rally all). Tap an enemy unit/node to attack. Recruit Netrunners (2x Vault), Enforcers (Tank), Riggers (Repair), Ghosts (Stealth).',
+      ],
+      [
+        'CYBERSPACE ([ NET LENS ] / Space / L)',
+        'Toggle Net Lens to reveal Fiber Conduits. Swipe or tap from a Cyan Server to a connected node to launch DDoS, Trojan, Ransomware, or Patcher Daemons. Tap a Cyan Server to install upgrades.',
+      ],
+      [
+        'CYBER-DECK & CAMERA',
+        'Tap EMP, HIJACK, SNIFF, or ISOLATE then tap the arena to fire. Drag empty space (or WASD) to pan; pinch or scroll wheel to zoom.',
+      ],
+    ];
+    for (const [heading, desc] of sections) {
+      const box = document.createElement('div');
+      box.className = 'zdb-help-box';
+      const h = document.createElement('div');
+      h.className = 'zdb-help-heading';
+      h.textContent = heading;
+      const p = document.createElement('p');
+      p.className = 'zdb-help-text';
+      p.textContent = desc;
+      box.append(h, p);
+      helpBody.append(box);
+    }
+
+    const helpActions = document.createElement('div');
+    helpActions.className = 'zdb-summary-actions';
+    const replayTutBtn = this.makeBtn(
+      'REPLAY 5-STEP TUTORIAL',
+      'zdb-btn zdb-btn-accent',
+      () => {
+        this.closeHelpModal();
+        this.session.replayTutorial();
+        this.forceSync();
+      }
+    );
+    replayTutBtn.dataset.testid = 'btn-replay-tutorial';
+
+    const gotItBtn = this.makeBtn('GOT IT / RESUME', 'zdb-btn zdb-btn-primary', () => {
+      this.closeHelpModal();
+    });
+    gotItBtn.dataset.testid = 'btn-help-close';
+    helpActions.append(replayTutBtn, gotItBtn);
+
+    helpCard.append(helpHead, helpBody, helpActions);
+    this.helpModal.append(helpCard);
+
+    // 2h. Pooled Floating 3D Battlefield Labels Layer (0 per-frame DOM allocations)
+    this.worldLabelsLayer = document.createElement('div');
+    this.worldLabelsLayer.className = 'zdb-world-labels';
+    this.worldLabelsLayer.dataset.testid = 'world-labels-layer';
+    for (let i = 0; i < WORLD_LABEL_POOL_SIZE; i++) {
+      const lbl = document.createElement('div');
+      lbl.className = 'zdb-world-label';
+      lbl.hidden = true;
+      this.worldLabelsLayer.append(lbl);
+      this.worldLabelPool.push(lbl);
+    }
+
+    // 2i. Interactive 5-Step Tutorial Banner
+    this.tutorialBanner = document.createElement('div');
+    this.tutorialBanner.className = 'zdb-tutorial-banner';
+    this.tutorialBanner.dataset.testid = 'tutorial-banner';
+    this.tutorialBanner.hidden = true;
+    this.tutorialTextEl = document.createElement('span');
+    this.tutorialTextEl.className = 'zdb-tutorial-text';
+    this.tutorialSkipBtn = this.makeBtn('SKIP', 'zdb-btn zdb-btn-xs', () => {
+      this.session.skipTutorial();
+      this.forceSync();
+    });
+    this.tutorialSkipBtn.dataset.testid = 'tutorial-skip';
+    this.tutorialBanner.append(this.tutorialTextEl, this.tutorialSkipBtn);
 
     // 2b. Phase 2 Multiplayer P2P Lobby Overlay
     this.p2pLobbyOverlay = document.createElement('div');
@@ -1019,11 +1155,20 @@ export class HudController {
     });
     this.muteBtn.dataset.testid = 'btn-mute';
 
+    const matchHelpBtn = this.makeBtn('?', 'zdb-btn zdb-btn-sm', () => {
+      this.session.audio.unlock();
+      this.openHelpModal();
+    });
+    matchHelpBtn.dataset.testid = 'btn-help-match';
+    matchHelpBtn.setAttribute('aria-label', 'How to play');
+
     const menuBtn = this.makeBtn('MENU', 'zdb-btn zdb-btn-sm', () => {
+      this.activeModal = 'none';
+      this.pausedByHelp = false;
       this.session.startTitleAttract(this.session.getMapId());
       this.forceSync();
     });
-    sysGroup.append(this.telemetryBtn, this.muteBtn, menuBtn);
+    sysGroup.append(matchHelpBtn, this.telemetryBtn, this.muteBtn, menuBtn);
     this.matchTopBar.append(resGroup, vaultGroup, sysGroup);
 
     // 4. Alert Banners (Blackwall Meltdown, Desync Warning, P2P Tactical Ping)
@@ -1168,30 +1313,48 @@ export class HudController {
     this.meatActionRow.className = 'zdb-action-row';
     for (const opType of OPERATIVE_LIST) {
       const cost = OPERATIVE_STATS[opType].cpuCost;
-      const b = this.makeBtn(`${opType.slice(0, 4)} ${cost}`, 'zdb-btn zdb-btn-xs', () => {
-        this.session.audio.unlock();
-        this.session.issuePlayerCommand({
-          type: 'TRAIN_OPERATIVE',
-          playerId: this.session.getLocalPlayerId(),
-          operativeType: opType,
-        });
-      });
+      const meta = OPERATIVE_ROLES[opType];
+      const b = this.makeRoleBtn(
+        `${meta.short} ${cost}`,
+        meta.role,
+        'zdb-btn zdb-btn-xs zdb-btn-role',
+        () => {
+          this.session.audio.unlock();
+          this.session.issuePlayerCommand({
+            type: 'TRAIN_OPERATIVE',
+            playerId: this.session.getLocalPlayerId(),
+            operativeType: opType,
+          });
+        }
+      );
+      b.dataset.testid = `btn-train-${opType.toLowerCase()}`;
       this.meatActionRow.append(b);
     }
-    const rallyBtn = this.makeBtn('RALLY VAULT', 'zdb-btn zdb-btn-xs zdb-btn-accent', () => {
-      this.session.audio.unlock();
-      this.session.rallyAllOperatives();
-    });
+    const rallyBtn = this.makeRoleBtn(
+      'RALLY VAULT',
+      'ALL SQUADS',
+      'zdb-btn zdb-btn-xs zdb-btn-accent zdb-btn-role',
+      () => {
+        this.session.audio.unlock();
+        this.session.rallyAllOperatives();
+      }
+    );
     this.meatActionRow.append(rallyBtn);
 
     this.cyberActionRow = document.createElement('div');
     this.cyberActionRow.className = 'zdb-action-row';
     for (const dType of DAEMON_LIST) {
       const cost = DAEMON_STATS[dType].cpuCost;
-      const b = this.makeBtn(`${dType.slice(0, 5)} ${cost}`, 'zdb-btn zdb-btn-xs', () => {
-        this.session.setSelectedDaemon(dType);
-        this.forceSync();
-      });
+      const meta = DAEMON_ROLES[dType];
+      const b = this.makeRoleBtn(
+        `${meta.short} ${cost}`,
+        meta.role,
+        'zdb-btn zdb-btn-xs zdb-btn-role',
+        () => {
+          this.session.setSelectedDaemon(dType);
+          this.forceSync();
+        }
+      );
       this.daemonBtns.set(dType, b);
       this.cyberActionRow.append(b);
     }
@@ -1200,20 +1363,25 @@ export class HudController {
     this.upgradeRow.className = 'zdb-action-row';
     for (const up of UPGRADE_LIST) {
       const cost = UPGRADE_COSTS[up];
-      const b = this.makeBtn(`+ ${up} ${cost}`, 'zdb-btn zdb-btn-xs zdb-btn-accent', () => {
-        const nodeId = this.session.getSelectedNode();
-        if (nodeId === null) {
-          this.showToast('Tap a friendly SERVER node first');
-          return;
+      const b = this.makeRoleBtn(
+        `+ ${up} ${cost}`,
+        UPGRADE_ROLES[up],
+        'zdb-btn zdb-btn-xs zdb-btn-accent zdb-btn-role',
+        () => {
+          const nodeId = this.session.getSelectedNode();
+          if (nodeId === null) {
+            this.showToast('Tap a friendly SERVER node first');
+            return;
+          }
+          this.session.audio.unlock();
+          this.session.issuePlayerCommand({
+            type: 'UPGRADE_NODE',
+            playerId: this.session.getLocalPlayerId(),
+            nodeId,
+            upgrade: up,
+          });
         }
-        this.session.audio.unlock();
-        this.session.issuePlayerCommand({
-          type: 'UPGRADE_NODE',
-          playerId: this.session.getLocalPlayerId(),
-          nodeId,
-          upgrade: up,
-        });
-      });
+      );
       this.upgradeRow.append(b);
     }
 
@@ -1226,6 +1394,7 @@ export class HudController {
       this.session.toggleCyberLens();
       this.forceSync();
     });
+    this.lensBtn.title = 'Switch Meatspace <-> Cyberspace (Space / L)';
     this.lensBtn.dataset.testid = 'btn-net-lens';
     deckRow.append(this.lensBtn);
 
@@ -1235,12 +1404,17 @@ export class HudController {
         stats.zeroDayCost > 0
           ? `${stats.cpuCost}C/${stats.zeroDayCost}Z`
           : `${stats.cpuCost}C`;
-      const b = this.makeBtn(`${ab.short} ${costTag}`, 'zdb-btn zdb-btn-deck', () => {
-        this.session.audio.unlock();
-        const cur = this.session.getArmedAbility();
-        this.session.setArmedAbility(cur === ab.id ? null : ab.id);
-        this.forceSync();
-      });
+      const b = this.makeRoleBtn(
+        `${ab.short} ${costTag}`,
+        ab.role,
+        'zdb-btn zdb-btn-deck zdb-btn-role',
+        () => {
+          this.session.audio.unlock();
+          const cur = this.session.getArmedAbility();
+          this.session.setArmedAbility(cur === ab.id ? null : ab.id);
+          this.forceSync();
+        }
+      );
       b.dataset.testid = `btn-ability-${ab.short.toLowerCase()}`;
       this.abilityBtns.set(ab.id, b);
       deckRow.append(b);
@@ -1335,6 +1509,7 @@ export class HudController {
     topCluster.className = 'zdb-top-cluster';
     topCluster.append(
       this.matchTopBar,
+      this.tutorialBanner,
       this.meltdownBanner,
       this.desyncBanner,
       this.pingBanner,
@@ -1345,10 +1520,12 @@ export class HudController {
     );
 
     this.root.append(
+      this.worldLabelsLayer,
       topCluster,
       this.titleOverlay,
       this.dailyOpModal,
       this.fortressModal,
+      this.helpModal,
       this.p2pLobbyOverlay,
       this.strictNatModal,
       this.peerDisconnectModal,
@@ -1424,13 +1601,17 @@ export class HudController {
     const showPeerDisc = isP2pMatch && p2p.peerDisconnectedInMatch;
     const showDaily = isTitle && !p2p.open && this.activeModal === 'daily';
     const showFortress = isTitle && !p2p.open && this.activeModal === 'fortress';
+    const showHelp = this.activeModal === 'help';
 
-    this.titleOverlay.hidden = !isTitle || p2p.open || showDaily || showFortress;
+    this.titleOverlay.hidden =
+      !isTitle || p2p.open || showDaily || showFortress || showHelp;
     this.dailyOpModal.hidden = !showDaily;
     this.fortressModal.hidden = !showFortress;
+    this.helpModal.hidden = !showHelp;
     this.p2pLobbyOverlay.hidden = !showLobby;
     this.strictNatModal.hidden = !showStrictNat;
     this.peerDisconnectModal.hidden = !showPeerDisc;
+    this.worldLabelsLayer.hidden = !showMatchUi || showHelp || summary !== null;
     if (showPeerDisc && p2p.errorText) {
       this.setDiffText('discMsg', this.peerDisconnectMsgEl, p2p.errorText);
     }
@@ -1549,7 +1730,25 @@ export class HudController {
       }
     }
 
-    if (!showMatchUi) return;
+    if (!showMatchUi) {
+      this.tutorialBanner.hidden = true;
+      return;
+    }
+
+    // Sync Interactive 5-Step Tutorial Banner
+    const tut = this.session.getTutorialSnapshot();
+    const showTut = tut.visible && summary === null && !showHelp;
+    this.tutorialBanner.hidden = !showTut;
+    if (showTut) {
+      this.setDiffText('tutText', this.tutorialTextEl, tut.text);
+      this.tutorialBanner.classList.toggle('complete', tut.completedBanner);
+      this.tutorialSkipBtn.hidden = tut.completedBanner;
+    }
+
+    // Sync Pooled 3D-Projected Floating Battlefield Callouts (~10 Hz, 0 DOM allocations)
+    if (!this.worldLabelsLayer.hidden) {
+      this.syncWorldLabels(state, mode, this.session.getLocalTeamId());
+    }
 
     // Top bar economy & clock (state-diffed) for local player
     const localPid = this.session.getLocalPlayerId();
@@ -1644,11 +1843,16 @@ export class HudController {
       const cdTicks = localPlayer.abilityCooldowns[ab.id] ?? 0;
       const cdSec = Math.ceil(cdTicks / 20);
       const stats = ABILITY_STATS[ab.id];
-      const label =
+      const mainLabel =
         cdSec > 0
           ? `${ab.short} ${cdSec}s`
           : `${ab.short} ${stats.cpuCost}C${stats.zeroDayCost > 0 ? `/${stats.zeroDayCost}Z` : ''}`;
-      this.setDiffText(`ab_${ab.id}`, btn, label);
+      const mainSpan = btn.firstElementChild as HTMLElement | null;
+      if (mainSpan) {
+        this.setDiffText(`ab_${ab.id}`, mainSpan, mainLabel);
+      } else {
+        this.setDiffText(`ab_${ab.id}`, btn, mainLabel);
+      }
       btn.classList.toggle('active', armed === ab.id);
       btn.disabled =
         cdTicks > 0 ||
@@ -1757,6 +1961,131 @@ export class HudController {
     btn.textContent = label;
     btn.addEventListener('click', onClick);
     return btn;
+  }
+
+  private makeRoleBtn(
+    label: string,
+    role: string,
+    className: string,
+    onClick: () => void
+  ): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = className;
+    btn.title = `${label} — ${role}`;
+    const main = document.createElement('span');
+    main.className = 'zdb-btn-main';
+    main.textContent = label;
+    const sub = document.createElement('span');
+    sub.className = 'zdb-btn-sub';
+    sub.textContent = role;
+    btn.append(main, sub);
+    btn.addEventListener('click', onClick);
+    return btn;
+  }
+
+  private openHelpModal(): void {
+    this.activeModal = 'help';
+    if (this.session.getMode() === 'SOLO_VS_AI' && !this.session.isPaused()) {
+      this.session.setPaused(true);
+      this.pausedByHelp = true;
+    }
+    this.forceSync();
+  }
+
+  private closeHelpModal(): void {
+    if (this.activeModal === 'help') {
+      this.activeModal = 'none';
+    }
+    if (this.pausedByHelp) {
+      this.pausedByHelp = false;
+      if (this.session.getMode() === 'SOLO_VS_AI') {
+        this.session.setPaused(false);
+      }
+    }
+    this.forceSync();
+  }
+
+  private syncWorldLabels(
+    state: ReturnType<GameSession['getState']>,
+    mode: SessionMode,
+    localTeamId: number
+  ): void {
+    let slot = 0;
+    const ex0 = Math.min(
+      100,
+      Math.round(((state.vaultExfil[0] ?? 0) / VAULT_EXFIL_MAX) * 100)
+    );
+    const ex1 = Math.min(
+      100,
+      Math.round(((state.vaultExfil[1] ?? 0) / VAULT_EXFIL_MAX) * 100)
+    );
+
+    const place = (
+      simX: number,
+      simY: number,
+      heightY: number,
+      text: string,
+      tone: 'cyan' | 'magenta' | 'gold' | 'amber'
+    ): void => {
+      if (slot >= this.worldLabelPool.length) return;
+      const proj = this.session.scene.projectWorldToScreen(simX, simY, heightY);
+      if (!proj.visible) return;
+      const el = this.worldLabelPool[slot]!;
+      const cacheKey = `wl_${slot}`;
+      const nextVal = `${text}|${tone}|${Math.round(proj.x)}|${Math.round(proj.y)}`;
+      if (this.cache.get(cacheKey) !== nextVal) {
+        this.cache.set(cacheKey, nextVal);
+        el.textContent = text;
+        el.className = `zdb-world-label zdb-wl-${tone}`;
+        el.style.transform = `translate3d(${Math.round(proj.x)}px, ${Math.round(proj.y)}px, 0) translate(-50%, -100%)`;
+      }
+      el.hidden = false;
+      slot++;
+    };
+
+    for (let i = 0; i < state.nodes.length; i++) {
+      const node = state.nodes[i];
+      if (node.hp <= 0) continue;
+      if (node.type === 'ROOT_CORE') {
+        const isFriendly = mode !== 'SIM_LAB' && node.teamId === localTeamId;
+        const label =
+          mode === 'SIM_LAB'
+            ? node.teamId === 0
+              ? 'CYAN CORE'
+              : 'MAGENTA CORE'
+            : isFriendly
+              ? 'YOUR CORE'
+              : 'ENEMY CORE';
+        place(
+          node.x,
+          node.y,
+          5.3,
+          label,
+          node.teamId === 0 ? 'cyan' : 'magenta'
+        );
+      } else if (node.type === 'AIRGAP_VAULT') {
+        const pctTag =
+          ex0 > 0 || ex1 > 0 ? ` • ${Math.max(ex0, ex1)}%` : '';
+        place(node.x, node.y, 4.1, `AIR-GAPPED VAULT${pctTag}`, 'gold');
+      } else if (node.type === 'TURRET') {
+        const txt = node.hijackTicks > 0 ? 'HIJACKED!' : 'TURRET';
+        const tone =
+          node.hijackTicks > 0
+            ? 'amber'
+            : node.teamId === 0
+              ? 'cyan'
+              : 'magenta';
+        place(node.x, node.y, 2.7, txt, tone);
+      } else if (node.ransomwareTicks > 0) {
+        place(node.x, node.y, 3.8, 'LOCKED!', 'amber');
+      }
+    }
+
+    for (let i = slot; i < this.worldLabelPool.length; i++) {
+      const el = this.worldLabelPool[i]!;
+      if (!el.hidden) el.hidden = true;
+    }
   }
 
   private makeStatPill(initial: string, className: string): HTMLSpanElement {
