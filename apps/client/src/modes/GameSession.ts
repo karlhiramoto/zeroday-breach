@@ -16,6 +16,11 @@
  */
 
 import {
+  buildInviteUrl,
+  resolveDefaultSignalingUrl,
+  stripTrailingSlashes,
+} from '../net/signalingUrl.js';
+import {
   ALL_MAP_IDS,
   AbilityType,
   AiPersonality,
@@ -147,22 +152,7 @@ function cloneForInterp(state: SimState): SimState {
   };
 }
 
-function resolveDefaultSignalingUrl(): string {
-  if (typeof window !== 'undefined') {
-    const params = new URLSearchParams(window.location.search);
-    const qp = params.get('signaling');
-    if (qp && qp.trim().length > 0) {
-      return qp.trim();
-    }
-  }
-  const envUrl = (import.meta.env as Record<string, string | undefined>)[
-    'VITE_SIGNALING_URL'
-  ];
-  if (envUrl && envUrl.trim().length > 0) {
-    return envUrl.trim();
-  }
-  return 'http://127.0.0.1:8787';
-}
+// Signaling URL resolution & invite URL construction live in ../net/signalingUrl.ts
 
 /** Extract 6-char room code from `^/join/XXXXXX`, `?join=XXXXXX`, or `#join=XXXXXX`. */
 export function parseJoinCodeFromLocation(): string | null {
@@ -628,7 +618,8 @@ export class GameSession {
   }
 
   public setSignalingUrl(url: string): void {
-    this.p2pSignalingUrl = url.trim() || 'http://127.0.0.1:8787';
+    const cleaned = stripTrailingSlashes(url);
+    this.p2pSignalingUrl = cleaned || resolveDefaultSignalingUrl();
   }
 
   public async createP2pRoom(mapId: MapId = this.mapId): Promise<void> {
@@ -1008,14 +999,11 @@ export class GameSession {
   }
 
   public getInviteUrl(): string {
-    const code = this.p2pTransport?.getRoomCode();
-    if (!code || typeof window === 'undefined') return '';
-    const base = window.location.origin;
-    const qs =
-      this.p2pSignalingUrl !== 'http://127.0.0.1:8787'
-        ? `?signaling=${encodeURIComponent(this.p2pSignalingUrl)}`
-        : '';
-    return `${base}/join/${code}${qs}`;
+    return buildInviteUrl(
+      this.p2pTransport?.getRoomCode(),
+      typeof window !== 'undefined' ? window.location.origin : undefined,
+      this.p2pSignalingUrl
+    );
   }
 
   // --- Mode Transitions ---

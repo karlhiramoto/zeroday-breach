@@ -10,7 +10,7 @@
     }
   },
   "vars": {
-    "ALLOWED_ORIGINS": "*"
+    "ALLOWED_ORIGINS": "https://zdb-signaling.vianautica-es.workers.dev,https://localhost,capacitor://localhost"
   },
   "durable_objects": {
     "bindings": [
@@ -26,11 +26,16 @@
       "new_sqlite_classes": ["SignalingRoom"]
     }
   ],
+  "assets": {
+    "directory": "../client/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
   "d1_databases": [
     {
       "binding": "SOCIAL_DB",
       "database_name": "zdb-social",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "4a7b97cf-b2fe-41b2-a479-c1745480b3ac",
       "migrations_dir": "migrations"
     }
   ]

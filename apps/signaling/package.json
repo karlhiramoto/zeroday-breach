@@ -13,8 +13,8 @@
   },
   "scripts": {
     "dev:local": "tsx src/localDevServer.ts",
-    "dev:worker": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "dev:worker": "npx --yes wrangler@4.176.0 dev",
+    "deploy": "npx --yes wrangler@4.176.0 deploy",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   }

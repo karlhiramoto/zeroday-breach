@@ -28,6 +28,7 @@ export default defineConfig({
       manifest: false, // Served explicitly from public/manifest.webmanifest
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,webmanifest}'],
+        navigateFallbackDenylist: [/^\/api\//],
       },
     }) as unknown as PluginOption,
   ],
