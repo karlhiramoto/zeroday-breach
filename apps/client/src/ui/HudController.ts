@@ -1617,7 +1617,8 @@ export class HudController {
     }
     this.matchTopBar.hidden = !showMatchUi;
     this.bottomDock.hidden = !showMatchUi || isReplay || summary !== null;
-    this.simLabBar.hidden = (!isSimLab && mode !== 'SOLO_VS_AI') || summary !== null;
+    this.simLabBar.hidden = !isSimLab || summary !== null;
+    this.telemetryBox.hidden = !this.telemetryVisible || isTitle;
     this.p2pPingBar.hidden = !isP2pMatch || summary !== null;
     this.replayBar.hidden = !isReplay;
     this.summaryOverlay.hidden = summary === null || isTitle || isReplay;
@@ -1747,7 +1748,12 @@ export class HudController {
 
     // Sync Pooled 3D-Projected Floating Battlefield Callouts (~10 Hz, 0 DOM allocations)
     if (!this.worldLabelsLayer.hidden) {
-      this.syncWorldLabels(state, mode, this.session.getLocalTeamId());
+      this.syncWorldLabels(
+        state,
+        mode,
+        this.session.getLocalTeamId(),
+        this.session.scene.isCyberLensActive()
+      );
     }
 
     // Top bar economy & clock (state-diffed) for local player
@@ -1932,9 +1938,35 @@ export class HudController {
             ? 'MAGENTA BREACH VICTORY'
             : 'STANDOFF DRAW') + rankTag;
       this.setDiffText('sumTitle', this.summaryTitleEl, winText);
+      this.summaryTitleEl.classList.toggle(
+        'winner-magenta',
+        summary.winnerTeamId === 1
+      );
+      this.summaryTitleEl.classList.toggle(
+        'winner-draw',
+        summary.winnerTeamId === null
+      );
       const durSec = Math.floor(summary.totalTicks / 20);
-      const statsStr = `${summary.victoryReason.replace(/_/g, ' ')} • ${durSec}s • ${summary.enemiesEliminated} KOs • ${summary.turretsHijacked} Hijacks • ${(summary.replayBytes / 1024).toFixed(1)} KB Replay`;
-      this.setDiffText('sumStats', this.summaryStatsEl, statsStr);
+      const koLabel = `${summary.enemiesEliminated} ${summary.enemiesEliminated === 1 ? 'KO' : 'KOs'}`;
+      const hijackLabel = `${summary.turretsHijacked} ${summary.turretsHijacked === 1 ? 'Hijack' : 'Hijacks'}`;
+      const statsItems = [
+        summary.victoryReason.replace(/_/g, ' '),
+        `${durSec}s`,
+        koLabel,
+        hijackLabel,
+        `${(summary.replayBytes / 1024).toFixed(1)} KB Replay`,
+      ];
+      const statsKey = statsItems.join('|');
+      if (this.cache.get('sumStats') !== statsKey) {
+        this.cache.set('sumStats', statsKey);
+        this.summaryStatsEl.innerHTML = '';
+        for (const item of statsItems) {
+          const chip = document.createElement('span');
+          chip.className = 'zdb-stat-chip';
+          chip.textContent = item;
+          this.summaryStatsEl.append(chip);
+        }
+      }
       this.setDiffText(
         'sumPeak',
         this.summaryPeakEl,
@@ -2009,9 +2041,16 @@ export class HudController {
   private syncWorldLabels(
     state: ReturnType<GameSession['getState']>,
     mode: SessionMode,
-    localTeamId: number
+    localTeamId: number,
+    cyberLensActive: boolean
   ): void {
     let slot = 0;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const padX = Math.min(74, Math.floor(vw * 0.16));
+    const minY = 52;
+    const maxY = Math.max(minY + 40, vh - 150);
+
     const ex0 = Math.min(
       100,
       Math.round(((state.vaultExfil[0] ?? 0) / VAULT_EXFIL_MAX) * 100)
@@ -2031,14 +2070,16 @@ export class HudController {
       if (slot >= this.worldLabelPool.length) return;
       const proj = this.session.scene.projectWorldToScreen(simX, simY, heightY);
       if (!proj.visible) return;
+      const cx = Math.max(padX, Math.min(vw - padX, Math.round(proj.x)));
+      const cy = Math.max(minY, Math.min(maxY, Math.round(proj.y)));
       const el = this.worldLabelPool[slot]!;
       const cacheKey = `wl_${slot}`;
-      const nextVal = `${text}|${tone}|${Math.round(proj.x)}|${Math.round(proj.y)}`;
+      const nextVal = `${text}|${tone}|${cx}|${cy}`;
       if (this.cache.get(cacheKey) !== nextVal) {
         this.cache.set(cacheKey, nextVal);
         el.textContent = text;
         el.className = `zdb-world-label zdb-wl-${tone}`;
-        el.style.transform = `translate3d(${Math.round(proj.x)}px, ${Math.round(proj.y)}px, 0) translate(-50%, -100%)`;
+        el.style.transform = `translate3d(${cx}px, ${cy}px, 0) translate(-50%, -100%)`;
       }
       el.hidden = false;
       slot++;
@@ -2079,6 +2120,12 @@ export class HudController {
         place(node.x, node.y, 2.7, txt, tone);
       } else if (node.ransomwareTicks > 0) {
         place(node.x, node.y, 3.8, 'LOCKED!', 'amber');
+      } else if (
+        cyberLensActive &&
+        node.type === 'SERVER' &&
+        node.teamId === localTeamId
+      ) {
+        place(node.x, node.y, 3.6, 'SERVER', localTeamId === 0 ? 'cyan' : 'magenta');
       }
     }
 

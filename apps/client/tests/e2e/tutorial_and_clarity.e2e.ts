@@ -33,9 +33,10 @@ test('Interactive 5-Step Tutorial, ? HOW TO PLAY modal, and 3D Floating Battlefi
   await page.getByTestId('btn-help-close').click();
   await expect(helpModal).toBeHidden();
 
-  // 2. Start Solo vs AI -> Step 1/5 tutorial banner + 3D floating battlefield labels visible
+  // 2. Start Solo vs AI -> Step 1/5 tutorial banner + 3D floating battlefield labels visible, SIM-LAB bar hidden
   await page.getByTestId('btn-play-solo').click();
   await expect(page.getByTestId('match-hud')).toBeVisible();
+  await expect(page.getByTestId('simlab-bar')).toBeHidden();
 
   const tutBanner = page.getByTestId('tutorial-banner');
   await expect(tutBanner).toBeVisible();
@@ -46,6 +47,17 @@ test('Interactive 5-Step Tutorial, ? HOW TO PLAY modal, and 3D Floating Battlefi
   await expect(labelsLayer).toContainText('YOUR CORE');
   await expect(labelsLayer).toContainText('AIR-GAPPED VAULT');
   await expect(labelsLayer).toContainText('ENEMY CORE');
+
+  // Assert floating YOUR CORE and ENEMY CORE labels are strictly inside viewport
+  for (const labelText of ['YOUR CORE', 'ENEMY CORE']) {
+    const box = await labelsLayer
+      .locator('.zdb-world-label', { hasText: labelText })
+      .first()
+      .boundingBox();
+    expect(box, `${labelText} bounding box`).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(1280);
+  }
 
   // Enable Perf Telemetry to verify draw calls < 40 even with selection rings + labels
   await page.getByTestId('btn-telemetry').click();
@@ -73,15 +85,24 @@ test('Interactive 5-Step Tutorial, ? HOW TO PLAY modal, and 3D Floating Battlefi
     timeout: 5_000,
   });
 
-  // 5. Advance Step 3 (NET_LENS) by clicking [ NET LENS ]
+  // 5. Advance Step 3 (NET_LENS) by clicking [ NET LENS ] -> assert SERVER callout appears
   await page.getByTestId('btn-net-lens').click();
   await expect(tutBanner).toContainText('4/5 LAUNCH DAEMON', {
     timeout: 5_000,
   });
+  await expect(labelsLayer).toContainText('SERVER', { timeout: 3_000 });
 
   // 6. Dismiss tutorial cleanly with SKIP
   await page.getByTestId('tutorial-skip').click();
   await expect(tutBanner).toBeHidden();
+
+  // 7. Return to Title via MENU -> PERF telemetry overlay hidden on Title Screen; SIM-LAB shows simlab-bar
+  await page.getByRole('button', { name: 'MENU' }).click();
+  await expect(page.getByTestId('title-overlay')).toBeVisible();
+  await expect(telemetry).toBeHidden();
+
+  await page.getByTestId('btn-sim-lab').click();
+  await expect(page.getByTestId('simlab-bar')).toBeVisible();
 
   expect(errors, `Browser errors: ${errors.join('; ')}`).toEqual([]);
 });

@@ -739,6 +739,23 @@ h3 {
   flex-direction: column;
   align-items: center;
   gap: 0.35rem;
+  z-index: 4;
+}
+
+.zdb-bottom-dock .zdb-btn {
+  background: rgba(6, 10, 19, 0.94);
+  border-color: rgba(0, 240, 255, 0.52);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+.zdb-bottom-dock .zdb-btn-accent {
+  background: rgba(28, 8, 22, 0.94);
+  border-color: rgba(255, 42, 133, 0.72);
+}
+
+.zdb-bottom-dock .zdb-btn.active {
+  background: rgba(66, 12, 42, 0.96);
+  border-color: var(--magenta);
 }
 
 .zdb-reticle-hint {
@@ -764,9 +781,24 @@ h3 {
   letter-spacing: 0.1em;
 }
 
+.zdb-summary-title.winner-magenta {
+  color: var(--magenta);
+}
+
+.zdb-summary-title.winner-draw {
+  color: var(--amber);
+}
+
 .zdb-summary-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.65rem;
   font-size: 0.74rem;
   color: var(--text-primary);
+}
+
+.zdb-stat-chip {
+  white-space: nowrap;
 }
 
 .zdb-summary-peak {

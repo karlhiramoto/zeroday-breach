@@ -396,9 +396,10 @@ function decideCyberDeckAbility(
 ): GameCommand | null {
   if (rngVal % 100 >= profile.abilityAggression) return null;
 
-  // 1. ZERO_DAY_HIJACK on an active enemy Turret or Gate
+  // 1. ZERO_DAY_HIJACK on an actively contested enemy Turret or Gate (after 6s opening grace)
   const hijackBp = ABILITY_STATS.ZERO_DAY_HIJACK;
   if (
+    state.tick >= 120 &&
     player.abilityCooldowns.ZERO_DAY_HIJACK === 0 &&
     player.cpu >= hijackBp.cpuCost &&
     player.zeroDay >= hijackBp.zeroDayCost
@@ -415,6 +416,22 @@ function decideCyberDeckAbility(
       ) {
         continue;
       }
+
+      // Only hijack when operatives are actively fighting near this turret/gate lane
+      const engageRadius = n.attackRange + 5 * SCALE;
+      const engageRadiusSq = engageRadius * engageRadius;
+      let hasNearbyCombat = false;
+      for (let j = 0; j < state.operatives.length; j++) {
+        const op = state.operatives[j];
+        if (op.hp <= 0) continue;
+        if (op.teamId !== teamId && !isOperativeVisibleToTeam(state, op, teamId)) continue;
+        if (distSqFixed(n.x, n.y, op.x, op.y) <= engageRadiusSq) {
+          hasNearbyCombat = true;
+          break;
+        }
+      }
+      if (!hasNearbyCombat) continue;
+
       if (
         !bestTurret ||
         (n.type === 'TURRET' && bestTurret.type !== 'TURRET') ||
