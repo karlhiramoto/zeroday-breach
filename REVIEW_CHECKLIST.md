@@ -27,5 +27,10 @@ Every checkpoint commit must pass automated tests, an independent subagent revie
 - **Clean TypeScript**: Strict mode enabled (`strict: true`, `noUncheckedIndexedAccess: true` or safe bounds checking), zero `any` leaks in public contracts, zero unhandled promise rejections.
 - **No Unintended Side Effects**: No hidden timers, memory leaks, or undisposed Three.js geometries/materials/render targets on match restart.
 
-## 5. Lessons Learned (Appended Across Review Loops)
-- *(Initial baseline — append generalizable findings discovered during CP-1..CP-4 reviews here.)*
+## 5. Lessons Learned (Phase 1 Dual Review)
+- **Immutable Heap Entries in A\***: Never key a binary min-heap on mutable external `fScore`/`hScore` arrays; store immutable `(tileIdx, f, h)` snapshots in parallel arrays so relaxing an open node cannot corrupt heap ordering.
+- **Fixed-Point Sentinel Bounds**: On a 64×40 `SCALE=1000` grid, `distSqFixed` reaches `5.696e9` (> `0x7fffffff`); always use `Number.MAX_SAFE_INTEGER` for squared-distance sentinels.
+- **Strict Lockstep Command & Replay Validation**: Validate enum membership (`Object.prototype.hasOwnProperty`), finite integer bounds, `operativeIds.length <= MAX_OPERATIVES_PER_TEAM` (with deduplication before A\*), and `MAX_REPLAY_TICKS` caps in both `applyCommand`/`decodeReplay` and `verifyReplay` to prevent `NaN` CPU exploits and A\*/replay CPU DoS.
+- **Complete State-Hash & Frame-Ownership Coverage**: Hash all gameplay-relevant fields (including velocity, path progress, stealth timers, daemon endpoints, sniffer zones, and stats) in `computeStateHash`, and enforce `cmd.playerId === frame.playerId` + valid `{ playerId, teamId }` slot membership on transport frames.
+- **Safe Key Material Persistence**: Probe `localStorage.setItem`/`removeItem` inside `try/catch` for restricted WebViews, and back up corrupt identity payloads before regenerating (propagating backup write errors rather than silently overwriting user keys).
+- **Three.js / WebGL2 Mobile Hygiene**: Keep `EffectComposer.setPixelRatio(dpr)` synced with `WebGLRenderer`, let `UnrealBloomPass` handle its own internal half-res scaling (avoid double-halving), dispose all `THREE.InstancedMesh` instances, guard `pagehide` disposal with `if (e.persisted) return` for bfcache, route `pointercancel` separately from tap gestures, scope `aria-live="polite"` to transient toasts only, and ensure `preqa:e2e` always builds fresh `dist/`.

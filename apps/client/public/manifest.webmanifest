@@ -1,0 +1,20 @@
+{
+  "name": "ZERO DAY BREACH",
+  "short_name": "ZDB",
+  "description": "Dual-layer Cyberpunk Street-Squad RTT x Node-Network Cyber-Warfare RTS",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#05070d",
+  "theme_color": "#05070d",
+  "categories": ["games", "strategy"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
