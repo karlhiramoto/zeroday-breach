@@ -21,6 +21,7 @@ import { ArenaBuilder } from './ArenaBuilder.js';
 import {
   CyberSharedUniforms,
   createSharedCyberUniforms,
+  simToWorld,
   worldToSim,
 } from './CyberShader.js';
 import { UnitRenderer } from './UnitRenderer.js';
@@ -134,6 +135,7 @@ export class SceneManager {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
   private readonly rayHit = new THREE.Vector3();
+  private readonly projVec = new THREE.Vector3();
 
   // 4-Tier Auto-Adaptive Performance Scaler
   private qualityMode: QualityMode = 'AUTO';
@@ -315,6 +317,40 @@ export class SceneManager {
       worldZ: hit.z,
       simX: sim.x,
       simY: sim.y,
+    };
+  }
+
+  /** Highlight selected Operatives with pulsing Cyan ground rings. */
+  public setSelectedOperativeIds(ids: readonly number[]): void {
+    this.units.setSelectedOperativeIds(ids);
+  }
+
+  /** Spawn an expanding 3D command marker ring at the tapped sim coordinate. */
+  public spawnCommandMarker(
+    simX: number,
+    simY: number,
+    kind: 'MOVE' | 'ATTACK' | 'ABILITY'
+  ): void {
+    this.units.spawnCommandMarker(simX, simY, kind);
+  }
+
+  /** Project fixed-point sim coordinates + world Y height into viewport CSS pixels. */
+  public projectWorldToScreen(
+    simX: number,
+    simY: number,
+    heightWorld = 0
+  ): { x: number; y: number; visible: boolean } {
+    simToWorld(simX, simY, this.gridWidth, this.gridHeight, this.projVec, heightWorld);
+    this.projVec.project(this.camera);
+    const visible =
+      this.projVec.z >= -1 &&
+      this.projVec.z <= 1 &&
+      Math.abs(this.projVec.x) <= 1.04 &&
+      Math.abs(this.projVec.y) <= 1.04;
+    return {
+      x: (this.projVec.x * 0.5 + 0.5) * this.viewportWidth,
+      y: (-this.projVec.y * 0.5 + 0.5) * this.viewportHeight,
+      visible,
     };
   }
 

@@ -70,6 +70,11 @@ import {
   reportFortressResult,
   submitDailyScore,
 } from '../net/socialClient.js';
+import {
+  TutorialGuide,
+  type TutorialAction,
+  type TutorialSnapshot,
+} from '../ui/TutorialGuide.js';
 
 export type SessionMode =
   | 'TITLE_ATTRACT'
@@ -240,6 +245,7 @@ export class GameSession {
 
   // Identity
   private identity: PlayerIdentity | null = null;
+  private readonly tutorial = new TutorialGuide();
 
   // Loop & attract timers
   private rafId = 0;
@@ -1024,6 +1030,7 @@ export class GameSession {
     this.simSpeed = 1;
     this.paused = false;
     this.attractLensTimer = 0;
+    this.tutorial.stop();
     this.scene.setCyberLens(false);
     this.resetMatch(mapId, (Date.now() & 0xffff) || 2077, 'SKIRMISH');
   }
@@ -1052,6 +1059,7 @@ export class GameSession {
     this.paused = false;
     this.scene.setCyberLens(false);
     this.resetMatch(mapId, (Date.now() & 0xffffff) || 1337, gameMode);
+    this.tutorial.startIfFirstTime();
   }
 
   public startDailyOp(dailyOp: DailyOpConfig): void {
@@ -1069,6 +1077,7 @@ export class GameSession {
     this.paused = false;
     this.scene.setCyberLens(false);
     this.resetMatch(dailyOp.mapId, dailyOp.seed, dailyOp.mode);
+    this.tutorial.startIfFirstTime();
   }
 
   public startFortressAttack(
@@ -1097,6 +1106,7 @@ export class GameSession {
     this.prevState = cloneForInterp(this.currState);
     this.latestStateHash = computeStateHash(this.currState);
     this.scene.loadArena(this.currState);
+    this.tutorial.startIfFirstTime();
   }
 
   public startSimLab(
@@ -1118,6 +1128,7 @@ export class GameSession {
     this.autoPilot = true;
     this.simSpeed = 2;
     this.paused = false;
+    this.tutorial.stop();
     this.scene.setCyberLens(false);
     this.resetMatch(mapId, (Date.now() & 0xffffff) || 4242, 'SKIRMISH');
   }
@@ -1222,6 +1233,28 @@ export class GameSession {
   public issuePlayerCommand(cmd: GameCommand): void {
     if (this.mode === 'TITLE_ATTRACT' || this.mode === 'REPLAY') return;
 
+    // 3D command marker feedback & interactive tutorial advancement
+    if (cmd.type === 'MOVE_OPERATIVES') {
+      this.scene.spawnCommandMarker(cmd.targetX, cmd.targetY, 'MOVE');
+      this.notifyTutorialAction('MOVE');
+    } else if (cmd.type === 'ATTACK_TARGET') {
+      const targetPos =
+        cmd.targetKind === 'OPERATIVE'
+          ? this.currState.operatives.find((o) => o.id === cmd.targetId)
+          : this.currState.nodes.find((n) => n.id === cmd.targetId);
+      if (targetPos) {
+        this.scene.spawnCommandMarker(targetPos.x, targetPos.y, 'ATTACK');
+      }
+      this.notifyTutorialAction('MOVE');
+    } else if (cmd.type === 'TRAIN_OPERATIVE') {
+      this.notifyTutorialAction('TRAIN');
+    } else if (cmd.type === 'LAUNCH_DAEMON') {
+      this.notifyTutorialAction('DAEMON');
+    } else if (cmd.type === 'USE_ABILITY') {
+      this.scene.spawnCommandMarker(cmd.targetX, cmd.targetY, 'ABILITY');
+      this.notifyTutorialAction('ABILITY');
+    }
+
     if (this.mode === 'MULTIPLAYER_P2P') {
       if (!this.lockstep || this.p2pStatus !== 'in-match') return;
       const localPid = this.getLocalPlayerId();
@@ -1266,6 +1299,30 @@ export class GameSession {
     const next = !this.scene.isCyberLensActive();
     this.scene.setCyberLens(next);
     this.audio.playNetLensToggle(next);
+    if (next) {
+      this.notifyTutorialAction('NET_LENS');
+    }
+  }
+
+  public notifyTutorialAction(action: TutorialAction): void {
+    if (this.tutorial.notifyAction(action)) {
+      this.audio.playNodeCaptured(true);
+    }
+  }
+
+  public getTutorialSnapshot(): TutorialSnapshot {
+    return this.tutorial.getSnapshot();
+  }
+
+  public skipTutorial(): void {
+    this.tutorial.skip();
+  }
+
+  public replayTutorial(): void {
+    if (this.mode === 'TITLE_ATTRACT') {
+      this.startSoloMatch(this.mapId, this.magentaAiPersonality, 'SKIRMISH');
+    }
+    this.tutorial.replay();
   }
 
   public setAutoPilot(enabled: boolean): void {
@@ -1316,6 +1373,7 @@ export class GameSession {
 
   public setSelectedOperatives(ids: number[]): void {
     this.selectedOperativeIds = ids;
+    this.scene.setSelectedOperativeIds(ids);
   }
 
   public getSelectedOperatives(): number[] {

@@ -34,6 +34,7 @@ const MAX_TRACERS = 64;
 const MAX_SHOCKWAVES = 16;
 const MAX_RAIN = 260;
 const MAX_HEALTH_BARS = 96;
+const MAX_SELECTION_RINGS = 24;
 
 interface ActiveTracer {
   fromX: number;
@@ -91,10 +92,14 @@ export class UnitRenderer {
   private readonly tracerMesh: THREE.InstancedMesh;
   private readonly tracers: ActiveTracer[] = [];
 
-  // Expanding 3D shockwave rings (1 draw call)
+  // Expanding 3D shockwave rings (1 draw call — also used for tap command markers)
   private readonly shockwaveMesh: THREE.InstancedMesh;
   private readonly shockwaveProgressAttr: THREE.InstancedBufferAttribute;
   private readonly shockwaves: ActiveShockwave[] = [];
+
+  // Pulsing ground rings around selected operatives (1 draw call)
+  private readonly selectionRingMesh: THREE.InstancedMesh;
+  private readonly selectedOpIds = new Set<number>();
 
   // Diagonal neon rain streaks (1 draw call)
   private readonly rainMesh: THREE.InstancedMesh;
@@ -184,6 +189,25 @@ export class UnitRenderer {
     const shockMat = createShockwaveMaterial(shared);
     this.shockwaveMesh = this.createInstanced(shockGeom, shockMat, MAX_SHOCKWAVES);
     this.disposables.push(shockGeom, shockMat);
+
+    // 4b. Pulsing Cyan selection rings under selected Operatives (1 draw call)
+    const selRingGeom = new THREE.RingGeometry(0.62, 0.86, 20);
+    selRingGeom.rotateX(-Math.PI / 2);
+    const selRingMat = new THREE.MeshBasicMaterial({
+      color: 0x00f0ff,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.selectionRingMesh = this.createInstanced(
+      selRingGeom,
+      selRingMat,
+      MAX_SELECTION_RINGS,
+      false
+    );
+    this.disposables.push(selRingGeom, selRingMat);
 
     // 5. Diagonal neon rain streaks
     const rainGeom = new THREE.BoxGeometry(0.035, 1.15, 0.035);
@@ -288,8 +312,31 @@ export class UnitRenderer {
   public clearTransientVfx(): void {
     this.tracers.length = 0;
     this.shockwaves.length = 0;
+    this.selectedOpIds.clear();
     this.tracerMesh.count = 0;
     this.shockwaveMesh.count = 0;
+    this.selectionRingMesh.count = 0;
+  }
+
+  public setSelectedOperativeIds(ids: readonly number[]): void {
+    this.selectedOpIds.clear();
+    for (let i = 0; i < ids.length; i++) {
+      this.selectedOpIds.add(ids[i]);
+    }
+  }
+
+  /** Spawn an expanding 3D ring marker where the player taps Move / Attack / Ability. */
+  public spawnCommandMarker(
+    simX: number,
+    simY: number,
+    kind: 'MOVE' | 'ATTACK' | 'ABILITY'
+  ): void {
+    const worldX = simX / SCALE - this.gridWidth * 0.5;
+    const worldZ = simY / SCALE - this.gridHeight * 0.5;
+    const hex =
+      kind === 'ATTACK' ? 0xff2a85 : kind === 'ABILITY' ? 0xffb800 : 0x00f0ff;
+    const radius = kind === 'ABILITY' ? 2.8 : kind === 'ATTACK' ? 2.1 : 1.75;
+    this.spawnShockwave(worldX, worldZ, radius, hex, 0.55);
   }
 
   /** Spawn transient VFX from simulation events (tracers, EMP/Hijack/Sniffer shockwaves). */
@@ -392,6 +439,8 @@ export class UnitRenderer {
     };
     let cloakedCount = 0;
     let hbIdx = 0;
+    let selRingIdx = 0;
+    const ringPulse = 1 + Math.sin(elapsedSec * 6.0) * 0.12;
 
     // 1. Update Operatives + their billboard health bars
     for (let i = 0; i < currState.operatives.length; i++) {
@@ -451,6 +500,23 @@ export class UnitRenderer {
           teamCol
         );
       }
+
+      // Pulsing selection ring under selected operatives
+      if (
+        this.selectedOpIds.has(op.id) &&
+        selRingIdx < MAX_SELECTION_RINGS
+      ) {
+        TEMP_OBJ.position.set(TEMP_VEC.x, 0.14, TEMP_VEC.z);
+        TEMP_OBJ.rotation.set(0, elapsedSec * 1.5, 0);
+        TEMP_OBJ.scale.set(ringPulse, 1, ringPulse);
+        TEMP_OBJ.updateMatrix();
+        this.selectionRingMesh.setMatrixAt(selRingIdx++, TEMP_OBJ.matrix);
+      }
+    }
+
+    this.selectionRingMesh.count = selRingIdx;
+    if (selRingIdx > 0) {
+      this.selectionRingMesh.instanceMatrix.needsUpdate = true;
     }
 
     (Object.keys(this.opMeshes) as OperativeType[]).forEach((type) => {
