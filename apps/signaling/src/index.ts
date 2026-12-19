@@ -8,8 +8,10 @@ import {
   normalizeRoomCode,
 } from './protocol';
 import { SignalingRoom } from './SignalingRoom';
+import { handleSocialRequest } from './socialApi';
 
-export { SignalingRoom };
+export { SignalingRoom, handleSocialRequest };
+export { InMemorySocialDb } from './socialApi';
 export type { SignalingEnv };
 
 const MAX_ROOM_CREATE_ATTEMPTS = 8;
@@ -172,6 +174,12 @@ const worker = {
         statusText: doResponse.statusText,
         headers: mergedHeaders,
       });
+    }
+
+    // Social API (/api/daily/* and /api/fortress/*) backed by Cloudflare D1 Free Tier
+    const socialResponse = await handleSocialRequest(request, env.SOCIAL_DB, corsHeaders);
+    if (socialResponse) {
+      return socialResponse;
     }
 
     return jsonResponse({ ok: false, error: 'Not Found' }, 404, corsHeaders);
