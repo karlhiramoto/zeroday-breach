@@ -145,6 +145,26 @@ h3 {
   background: rgba(0, 255, 157, 0.14);
 }
 
+.zdb-btn-amber {
+  border-color: var(--amber);
+  background: rgba(255, 184, 0, 0.14);
+}
+
+.zdb-fortress-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.zdb-fortress-slot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.68rem;
+  color: var(--text-primary);
+}
+
 /* --- Phase 2 Multiplayer P2P Lobby & Strict-NAT Modal --- */
 .zdb-lobby-card,
 .zdb-nat-card {

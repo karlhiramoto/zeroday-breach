@@ -22,12 +22,19 @@ import {
   AiPersonality,
   DAEMON_STATS,
   DaemonType,
+  DailyOpConfig,
+  FORTRESS_UPGRADE_BUDGET,
+  FortressBlueprint,
   MapId,
   NodeUpgrade,
   OPERATIVE_STATS,
   OperativeType,
   UPGRADE_COSTS,
   VAULT_EXFIL_MAX,
+  createMapPreset,
+  decodeFortressBlueprint,
+  encodeFortressBlueprint,
+  getDailyOpConfig,
 } from '@zdb/sim';
 import {
   LAN_DEFAULT_PORT,
@@ -40,6 +47,12 @@ import {
   triggerHaptic,
   type PlatformCapabilities,
 } from '../net/capacitorBridges.js';
+import {
+  fetchDailyLeaderboard,
+  fetchFortressByCode,
+  getTodayUtcIsoDate,
+  publishFortress,
+} from '../net/socialClient.js';
 import type { GameSession, SessionMode, SimSpeed } from '../modes/GameSession.js';
 import type { QualityMode } from '../render/SceneManager.js';
 import { createInviteQrSvg } from './QrSvg.js';
@@ -81,6 +94,21 @@ export class HudController {
   private readonly strictNatModal: HTMLDivElement;
   private readonly peerDisconnectModal: HTMLDivElement;
   private readonly peerDisconnectMsgEl: HTMLParagraphElement;
+  private readonly dailyOpModal: HTMLDivElement;
+  private readonly dailyTitleEl: HTMLHeadingElement;
+  private readonly dailyMetaEl: HTMLDivElement;
+  private readonly dailyLeaderboardEl: HTMLDivElement;
+  private readonly fortressModal: HTMLDivElement;
+  private readonly fortressMapSelect: HTMLSelectElement;
+  private readonly fortressNameInput: HTMLInputElement;
+  private readonly fortressDoctrineSelect: HTMLSelectElement;
+  private readonly fortressBudgetEl: HTMLDivElement;
+  private readonly fortressSlotsEl: HTMLDivElement;
+  private readonly fortressPublishedEl: HTMLDivElement;
+  private readonly fortressLoadInput: HTMLInputElement;
+  private activeModal: 'none' | 'daily' | 'fortress' = 'none';
+  private activeDailyBriefing: DailyOpConfig | null = null;
+  private fortressUpgrades: Record<string, NodeUpgrade> = {};
   private readonly matchTopBar: HTMLDivElement;
   private readonly meltdownBanner: HTMLDivElement;
   private readonly desyncBanner: HTMLDivElement;
@@ -252,15 +280,57 @@ export class HudController {
     const titleActions = document.createElement('div');
     titleActions.className = 'zdb-title-actions';
 
-    const playBtn = this.makeBtn('PLAY VS AI', 'zdb-btn zdb-btn-primary', () => {
+    const playBtn = this.makeBtn('SKIRMISH VS AI', 'zdb-btn zdb-btn-primary', () => {
       this.session.audio.unlock();
-      this.session.startSoloMatch(this.selectedTitleMap, this.selectedTitleAi);
+      this.activeModal = 'none';
+      this.session.startSoloMatch(
+        this.selectedTitleMap,
+        this.selectedTitleAi,
+        'SKIRMISH'
+      );
       this.forceSync();
     });
     playBtn.dataset.testid = 'btn-play-solo';
 
+    const rvbBtn = this.makeBtn('RED VS BLUE HEIST', 'zdb-btn zdb-btn-accent', () => {
+      this.session.audio.unlock();
+      this.activeModal = 'none';
+      this.session.startSoloMatch(
+        this.selectedTitleMap,
+        this.selectedTitleAi,
+        'RED_VS_BLUE'
+      );
+      this.forceSync();
+    });
+    rvbBtn.dataset.testid = 'btn-play-rvb';
+
+    const coopBtn = this.makeBtn('2P CO-OP VS MEGACORP', 'zdb-btn zdb-btn-emerald', () => {
+      this.session.audio.unlock();
+      this.activeModal = 'none';
+      this.session.startSoloMatch(
+        this.selectedTitleMap,
+        this.selectedTitleAi,
+        'COOP_VS_AI'
+      );
+      this.forceSync();
+    });
+    coopBtn.dataset.testid = 'btn-play-coop';
+
+    const dailyBtn = this.makeBtn('DAILY CYBER-OP', 'zdb-btn zdb-btn-amber', () => {
+      this.session.audio.unlock();
+      this.openDailyOpModal();
+    });
+    dailyBtn.dataset.testid = 'btn-daily-op';
+
+    const fortressBtn = this.makeBtn('FORTRESS BUILDER', 'zdb-btn', () => {
+      this.session.audio.unlock();
+      this.openFortressModal();
+    });
+    fortressBtn.dataset.testid = 'btn-fortress-builder';
+
     const p2pBtn = this.makeBtn('MULTIPLAYER P2P', 'zdb-btn zdb-btn-emerald', () => {
       this.session.audio.unlock();
+      this.activeModal = 'none';
       this.session.openMultiplayerLobby();
       this.forceSync();
     });
@@ -268,6 +338,7 @@ export class HudController {
 
     const simLabBtn = this.makeBtn('SIM-LAB (AI vs AI)', 'zdb-btn zdb-btn-accent', () => {
       this.session.audio.unlock();
+      this.activeModal = 'none';
       this.session.startSimLab(
         this.selectedTitleMap,
         'SYNDICATE',
@@ -277,9 +348,186 @@ export class HudController {
     });
     simLabBtn.dataset.testid = 'btn-sim-lab';
 
-    titleActions.append(playBtn, p2pBtn, simLabBtn);
+    titleActions.append(
+      playBtn,
+      rvbBtn,
+      coopBtn,
+      dailyBtn,
+      fortressBtn,
+      p2pBtn,
+      simLabBtn
+    );
     titleCard.append(h1, tagline, callsignRow, configGrid, titleActions);
     this.titleOverlay.append(titleCard);
+
+    // 2e. Phase 4 Daily Cyber-Op Briefing Modal
+    this.dailyOpModal = document.createElement('div');
+    this.dailyOpModal.className = 'zdb-title-overlay';
+    this.dailyOpModal.dataset.testid = 'daily-op-modal';
+    this.dailyOpModal.hidden = true;
+
+    const dailyCard = document.createElement('div');
+    dailyCard.className = 'zdb-glass-card zdb-lobby-card';
+    const dailyHead = document.createElement('div');
+    dailyHead.className = 'zdb-lobby-header';
+    this.dailyTitleEl = document.createElement('h2');
+    this.dailyTitleEl.className = 'zdb-summary-title';
+    this.dailyTitleEl.textContent = 'DAILY CYBER-OP';
+    const closeDailyBtn = this.makeBtn('BACK', 'zdb-btn zdb-btn-xs', () => {
+      this.activeModal = 'none';
+      this.forceSync();
+    });
+    dailyHead.append(this.dailyTitleEl, closeDailyBtn);
+
+    this.dailyMetaEl = document.createElement('div');
+    this.dailyMetaEl.className = 'zdb-p2p-badge';
+    this.dailyMetaEl.dataset.testid = 'daily-op-meta';
+
+    this.dailyLeaderboardEl = document.createElement('div');
+    this.dailyLeaderboardEl.className = 'zdb-peer-list';
+    this.dailyLeaderboardEl.dataset.testid = 'daily-leaderboard';
+    this.dailyLeaderboardEl.textContent = 'Loading daily leaderboard...';
+
+    const launchDailyBtn = this.makeBtn(
+      'LAUNCH DAILY OP',
+      'zdb-btn zdb-btn-primary',
+      () => {
+        if (!this.activeDailyBriefing) return;
+        this.activeModal = 'none';
+        this.session.startDailyOp(this.activeDailyBriefing);
+        this.forceSync();
+      }
+    );
+    launchDailyBtn.dataset.testid = 'btn-launch-daily-op';
+
+    dailyCard.append(
+      dailyHead,
+      this.dailyMetaEl,
+      this.dailyLeaderboardEl,
+      launchDailyBtn
+    );
+    this.dailyOpModal.append(dailyCard);
+
+    // 2f. Phase 4 Fortress Builder & Async Challenge Modal
+    this.fortressModal = document.createElement('div');
+    this.fortressModal.className = 'zdb-title-overlay';
+    this.fortressModal.dataset.testid = 'fortress-modal';
+    this.fortressModal.hidden = true;
+
+    const fortCard = document.createElement('div');
+    fortCard.className = 'zdb-glass-card zdb-lobby-card';
+    const fortHead = document.createElement('div');
+    fortHead.className = 'zdb-lobby-header';
+    const fortTitle = document.createElement('h2');
+    fortTitle.className = 'zdb-summary-title';
+    fortTitle.textContent = 'FORTRESS BUILDER';
+    const closeFortBtn = this.makeBtn('BACK', 'zdb-btn zdb-btn-xs', () => {
+      this.activeModal = 'none';
+      this.forceSync();
+    });
+    fortHead.append(fortTitle, closeFortBtn);
+
+    const fortGrid = document.createElement('div');
+    fortGrid.className = 'zdb-config-grid';
+
+    const fortMapField = document.createElement('label');
+    fortMapField.className = 'zdb-field';
+    const fortMapLbl = document.createElement('span');
+    fortMapLbl.textContent = 'ARENA';
+    this.fortressMapSelect = document.createElement('select');
+    this.fortressMapSelect.className = 'zdb-select zdb-select-xs';
+    this.fortressMapSelect.dataset.testid = 'fortress-map-select';
+    for (const id of ALL_MAP_IDS) {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = MAP_LABELS[id];
+      this.fortressMapSelect.append(opt);
+    }
+    this.fortressMapSelect.addEventListener('change', () => {
+      this.fortressUpgrades = {};
+      this.rebuildFortressSlotPickers();
+    });
+    fortMapField.append(fortMapLbl, this.fortressMapSelect);
+
+    const fortDocField = document.createElement('label');
+    fortDocField.className = 'zdb-field';
+    const fortDocLbl = document.createElement('span');
+    fortDocLbl.textContent = 'AI DOCTRINE';
+    this.fortressDoctrineSelect = document.createElement('select');
+    this.fortressDoctrineSelect.className = 'zdb-select zdb-select-xs';
+    this.fortressDoctrineSelect.dataset.testid = 'fortress-doctrine-select';
+    for (const doc of ['CORP_ICE', 'APT_GHOST', 'SYNDICATE'] as AiPersonality[]) {
+      const opt = document.createElement('option');
+      opt.value = doc;
+      opt.textContent = doc.replace(/_/g, ' ');
+      this.fortressDoctrineSelect.append(opt);
+    }
+    fortDocField.append(fortDocLbl, this.fortressDoctrineSelect);
+    fortGrid.append(fortMapField, fortDocField);
+
+    const fortNameField = document.createElement('label');
+    fortNameField.className = 'zdb-field';
+    const fortNameLbl = document.createElement('span');
+    fortNameLbl.textContent = 'FORTRESS NAME';
+    this.fortressNameInput = document.createElement('input');
+    this.fortressNameInput.type = 'text';
+    this.fortressNameInput.maxLength = 32;
+    this.fortressNameInput.value = 'BLACKWALL CITADEL';
+    this.fortressNameInput.className = 'zdb-input zdb-input-sm';
+    this.fortressNameInput.dataset.testid = 'fortress-name-input';
+    fortNameField.append(fortNameLbl, this.fortressNameInput);
+
+    this.fortressBudgetEl = document.createElement('div');
+    this.fortressBudgetEl.className = 'zdb-p2p-badge';
+    this.fortressBudgetEl.dataset.testid = 'fortress-budget';
+
+    this.fortressSlotsEl = document.createElement('div');
+    this.fortressSlotsEl.className = 'zdb-fortress-slots';
+    this.fortressSlotsEl.dataset.testid = 'fortress-slots';
+
+    this.fortressPublishedEl = document.createElement('div');
+    this.fortressPublishedEl.className = 'zdb-p2p-badge connected';
+    this.fortressPublishedEl.dataset.testid = 'fortress-published-code';
+    this.fortressPublishedEl.hidden = true;
+
+    const publishFortBtn = this.makeBtn(
+      'PUBLISH FORTRESS',
+      'zdb-btn zdb-btn-primary zdb-btn-sm',
+      () => {
+        void this.handlePublishFortress();
+      }
+    );
+    publishFortBtn.dataset.testid = 'btn-publish-fortress';
+
+    const fortLoadRow = document.createElement('div');
+    fortLoadRow.className = 'zdb-join-row';
+    this.fortressLoadInput = document.createElement('input');
+    this.fortressLoadInput.type = 'text';
+    this.fortressLoadInput.placeholder = 'FRT-XXXXXX or blueprint string...';
+    this.fortressLoadInput.className = 'zdb-input zdb-input-sm';
+    this.fortressLoadInput.dataset.testid = 'input-fortress-code';
+    const attackFortBtn = this.makeBtn(
+      'ATTACK FORTRESS',
+      'zdb-btn zdb-btn-accent zdb-btn-sm',
+      () => {
+        void this.handleLoadAndAttackFortress();
+      }
+    );
+    attackFortBtn.dataset.testid = 'btn-attack-fortress';
+    fortLoadRow.append(this.fortressLoadInput, attackFortBtn);
+
+    fortCard.append(
+      fortHead,
+      fortGrid,
+      fortNameField,
+      this.fortressBudgetEl,
+      this.fortressSlotsEl,
+      publishFortBtn,
+      this.fortressPublishedEl,
+      fortLoadRow
+    );
+    this.fortressModal.append(fortCard);
+    this.rebuildFortressSlotPickers();
 
     // 2b. Phase 2 Multiplayer P2P Lobby Overlay
     this.p2pLobbyOverlay = document.createElement('div');
@@ -1099,6 +1347,8 @@ export class HudController {
     this.root.append(
       topCluster,
       this.titleOverlay,
+      this.dailyOpModal,
+      this.fortressModal,
       this.p2pLobbyOverlay,
       this.strictNatModal,
       this.peerDisconnectModal,
@@ -1172,8 +1422,12 @@ export class HudController {
     const showStrictNat = p2p.open && p2p.diagnostic !== null;
     const showLobby = p2p.open && !showStrictNat && !isP2pMatch;
     const showPeerDisc = isP2pMatch && p2p.peerDisconnectedInMatch;
+    const showDaily = isTitle && !p2p.open && this.activeModal === 'daily';
+    const showFortress = isTitle && !p2p.open && this.activeModal === 'fortress';
 
-    this.titleOverlay.hidden = !isTitle || p2p.open;
+    this.titleOverlay.hidden = !isTitle || p2p.open || showDaily || showFortress;
+    this.dailyOpModal.hidden = !showDaily;
+    this.fortressModal.hidden = !showFortress;
     this.p2pLobbyOverlay.hidden = !showLobby;
     this.strictNatModal.hidden = !showStrictNat;
     this.peerDisconnectModal.hidden = !showPeerDisc;
@@ -1466,12 +1720,13 @@ export class HudController {
 
     // Post-Match Viral Summary
     if (summary && !isReplay) {
+      const rankTag = summary.opRank ? ` [RANK ${summary.opRank}]` : '';
       const winText =
-        summary.winnerTeamId === 0
+        (summary.winnerTeamId === 0
           ? 'CYAN BREACH VICTORY'
           : summary.winnerTeamId === 1
             ? 'MAGENTA BREACH VICTORY'
-            : 'STANDOFF DRAW';
+            : 'STANDOFF DRAW') + rankTag;
       this.setDiffText('sumTitle', this.summaryTitleEl, winText);
       const durSec = Math.floor(summary.totalTicks / 20);
       const statsStr = `${summary.victoryReason.replace(/_/g, ' ')} • ${durSec}s • ${summary.enemiesEliminated} KOs • ${summary.turretsHijacked} Hijacks • ${(summary.replayBytes / 1024).toFixed(1)} KB Replay`;
@@ -1528,6 +1783,197 @@ export class HudController {
     }
     sel.addEventListener('change', () => onChange(sel.value as AiPersonality));
     return sel;
+  }
+
+  private openDailyOpModal(): void {
+    const today = getTodayUtcIsoDate();
+    const op = getDailyOpConfig(today);
+    this.activeDailyBriefing = op;
+    this.activeModal = 'daily';
+    this.dailyTitleEl.textContent = `DAILY OP #${op.opNumber} // ${op.title}`;
+    this.dailyMetaEl.textContent = `${op.dateIsoUtc} UTC • ${MAP_LABELS[op.mapId]} • AI: ${op.aiPersonality.replace(/_/g, ' ')} • RED VS BLUE (6:00)`;
+    this.dailyLeaderboardEl.textContent = 'Fetching today’s leaderboard...';
+    this.forceSync();
+
+    void fetchDailyLeaderboard(this.session.getSocialApiBaseUrl(), today).then(
+      (res) => {
+        if (this.activeModal !== 'daily') return;
+        if (!res.ok) {
+          this.dailyLeaderboardEl.textContent =
+            'Offline mode — play locally to earn your Rank & Wordle Breach Card!';
+          return;
+        }
+        if (res.topScores.length === 0) {
+          this.dailyLeaderboardEl.textContent =
+            'No verified runs submitted yet today — claim #1!';
+          return;
+        }
+        this.dailyLeaderboardEl.textContent = res.topScores
+          .slice(0, 8)
+          .map(
+            (s, idx) =>
+              `#${idx + 1} ${s.callsign} [${s.rank}] — ${s.won ? 'BREACHED' : 'CONTAINED'} (${Math.floor(s.ticks / 20)}s)`
+          )
+          .join('\n');
+      }
+    );
+  }
+
+  private openFortressModal(): void {
+    this.activeModal = 'fortress';
+    this.fortressPublishedEl.hidden = true;
+    this.rebuildFortressSlotPickers();
+    this.forceSync();
+  }
+
+  private countFortressUpgrades(): number {
+    let used = 0;
+    for (const val of Object.values(this.fortressUpgrades)) {
+      if (val !== 'NONE') used++;
+    }
+    return used;
+  }
+
+  private rebuildFortressSlotPickers(): void {
+    const mapId = (this.fortressMapSelect.value as MapId) || 'NEO_SHIBUYA_ROOFTOP';
+    const preset = createMapPreset(mapId);
+    const defenderServers = preset.nodes.filter(
+      (n) => n.type === 'SERVER' && n.teamId !== 0
+    );
+
+    this.fortressSlotsEl.innerHTML = '';
+    const updateBudgetBadge = (): void => {
+      const used = this.countFortressUpgrades();
+      this.fortressBudgetEl.textContent = `DEFENDER SERVER UPGRADES: ${used} / ${FORTRESS_UPGRADE_BUDGET}`;
+    };
+
+    for (const node of defenderServers) {
+      const row = document.createElement('label');
+      row.className = 'zdb-fortress-slot-row';
+      const lbl = document.createElement('span');
+      lbl.textContent = node.name;
+
+      const sel = document.createElement('select');
+      sel.className = 'zdb-select zdb-select-xs';
+      sel.dataset.testid = `fortress-slot-${node.id}`;
+      const options: NodeUpgrade[] = ['NONE', 'FIREWALL', 'IDS', 'HONEYPOT', 'FAB'];
+      const cur = this.fortressUpgrades[String(node.id)] ?? 'NONE';
+      for (const optVal of options) {
+        const opt = document.createElement('option');
+        opt.value = optVal;
+        opt.textContent = optVal;
+        if (optVal === cur) opt.selected = true;
+        sel.append(opt);
+      }
+
+      sel.addEventListener('change', () => {
+        const nextVal = sel.value as NodeUpgrade;
+        const prevVal = this.fortressUpgrades[String(node.id)] ?? 'NONE';
+        if (
+          nextVal !== 'NONE' &&
+          prevVal === 'NONE' &&
+          this.countFortressUpgrades() >= FORTRESS_UPGRADE_BUDGET
+        ) {
+          sel.value = prevVal;
+          this.showToast(`Max ${FORTRESS_UPGRADE_BUDGET} upgrades allowed!`);
+          return;
+        }
+        this.fortressUpgrades[String(node.id)] = nextVal;
+        updateBudgetBadge();
+      });
+
+      row.append(lbl, sel);
+      this.fortressSlotsEl.append(row);
+    }
+    updateBudgetBadge();
+  }
+
+  private async handlePublishFortress(): Promise<void> {
+    const mapId = (this.fortressMapSelect.value as MapId) || 'NEO_SHIBUYA_ROOFTOP';
+    const aiDoctrine =
+      (this.fortressDoctrineSelect.value as AiPersonality) || 'CORP_ICE';
+    const rawName = this.fortressNameInput.value.trim() || 'CUSTOM FORTRESS';
+    const bp: FortressBlueprint = {
+      version: 1,
+      mapId,
+      name: rawName,
+      authorCallsign: this.session.getCallsign(),
+      aiDoctrine,
+      nodeUpgrades: { ...this.fortressUpgrades },
+    };
+
+    let encoded: string;
+    try {
+      encoded = encodeFortressBlueprint(bp);
+    } catch (err) {
+      this.showToast(
+        err instanceof Error ? err.message : 'Invalid fortress configuration.'
+      );
+      return;
+    }
+
+    const res = await publishFortress(
+      this.session.getSocialApiBaseUrl(),
+      bp,
+      encoded
+    );
+    if (res.ok) {
+      this.fortressPublishedEl.textContent = `PUBLISHED: ${res.displayCode}`;
+      this.fortressPublishedEl.hidden = false;
+      this.fortressLoadInput.value = res.displayCode;
+      this.showToast(`Fortress published: ${res.displayCode}`);
+    } else {
+      this.fortressPublishedEl.textContent = `OFFLINE BLUEPRINT READY (${encoded.length}B)`;
+      this.fortressPublishedEl.hidden = false;
+      this.fortressLoadInput.value = encoded;
+      this.showToast('Offline — blueprint string copied to input!');
+    }
+  }
+
+  private async handleLoadAndAttackFortress(): Promise<void> {
+    const raw = this.fortressLoadInput.value.trim();
+    if (!raw) {
+      this.showToast('Enter a FRT-XXXXXX code or blueprint string.');
+      return;
+    }
+
+    const codeMatch = /^(?:FRT-)?([A-Za-z0-9]{6})$/i.exec(raw);
+    if (codeMatch) {
+      const res = await fetchFortressByCode(
+        this.session.getSocialApiBaseUrl(),
+        raw
+      );
+      if (!res.ok) {
+        this.showToast(res.error);
+        return;
+      }
+      try {
+        const bp = decodeFortressBlueprint(res.fortress.blueprintB64);
+        this.activeModal = 'none';
+        this.session.startFortressAttack(bp, res.fortress.code);
+        this.showToast(
+          `Attacking ${res.fortress.name} (${res.fortress.breaches}/${res.fortress.attempts} breached)`
+        );
+        this.forceSync();
+      } catch (err) {
+        this.showToast(
+          err instanceof Error ? err.message : 'Invalid remote blueprint.'
+        );
+      }
+      return;
+    }
+
+    try {
+      const bp = decodeFortressBlueprint(raw);
+      this.activeModal = 'none';
+      this.session.startFortressAttack(bp);
+      this.showToast(`Attacking ${bp.name}!`);
+      this.forceSync();
+    } catch (err) {
+      this.showToast(
+        err instanceof Error ? err.message : 'Invalid fortress code or blueprint.'
+      );
+    }
   }
 
   private showToast(msg: string): void {

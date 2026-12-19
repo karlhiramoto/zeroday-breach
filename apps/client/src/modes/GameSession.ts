@@ -20,9 +20,13 @@ import {
   AbilityType,
   AiPersonality,
   DaemonType,
+  DailyOpConfig,
+  FortressBlueprint,
   GameCommand,
+  GameMode,
   MapId,
   MatchConfig,
+  OpRank,
   PeakBreachWindow,
   RecordedCommand,
   ReplayData,
@@ -30,11 +34,14 @@ import {
   SimEvent,
   SimState,
   TacticalAI,
+  applyFortressBlueprint,
+  computeOpRank,
   computeStateHash,
   createInitialState,
   decodeReplay,
   detectPeakBreachMoment,
   encodeReplay,
+  formatDailyBreachCard,
   stepSimulation,
 } from '@zdb/sim';
 import {
@@ -59,6 +66,10 @@ import type {
   QualityMode,
   SceneManager,
 } from '../render/SceneManager.js';
+import {
+  reportFortressResult,
+  submitDailyScore,
+} from '../net/socialClient.js';
 
 export type SessionMode =
   | 'TITLE_ATTRACT'
@@ -77,6 +88,7 @@ export type P2pLobbyStatus =
 
 export interface MatchSummary {
   mapId: MapId;
+  gameMode: GameMode;
   winnerTeamId: number | null;
   victoryReason: SimState['victoryReason'];
   totalTicks: number;
@@ -85,6 +97,8 @@ export interface MatchSummary {
   peakWindow: PeakBreachWindow;
   turretsHijacked: number;
   enemiesEliminated: number;
+  opRank?: OpRank;
+  dailyBreachCard?: string;
 }
 
 export interface P2pDesyncInfo {
@@ -174,6 +188,10 @@ export class GameSession {
 
   private cyanAi: TacticalAI;
   private magentaAi: TacticalAI;
+  private coopPartnerAi: TacticalAI | null = null;
+  private activeGameMode: GameMode = 'SKIRMISH';
+  private activeDailyOp: DailyOpConfig | null = null;
+  private activeFortress: { blueprint: FortressBlueprint; code?: string } | null = null;
   private autoPilot = true;
   private paused = false;
   private simSpeed: SimSpeed = 1;
@@ -465,6 +483,12 @@ export class GameSession {
       for (let i = 0; i < aiCmds.length; i++) frameCmds.push(aiCmds[i]);
     }
 
+    // In 2P Co-op vs Megacorp, allied Player 1 (Team 0) runs TacticalAI alongside Player 0
+    if (this.activeGameMode === 'COOP_VS_AI' && this.coopPartnerAi) {
+      const allyCmds = this.coopPartnerAi.decide(this.currState);
+      for (let i = 0; i < allyCmds.length; i++) frameCmds.push(allyCmds[i]);
+    }
+
     const enemyCmds = this.magentaAi.decide(this.currState);
     for (let i = 0; i < enemyCmds.length; i++) frameCmds.push(enemyCmds[i]);
 
@@ -522,9 +546,50 @@ export class GameSession {
     );
     const stats0 = this.currState.stats[0];
     const stats1 = this.currState.stats[1];
+    const won = this.currState.winnerTeamId === 0;
+    const unitsLost = stats0?.operativesLost ?? 0;
+    const hijacks0 = stats0?.turretsHijacked ?? 0;
+
+    let opRank: OpRank | undefined;
+    let dailyBreachCard: string | undefined;
+    if (this.activeDailyOp) {
+      opRank = computeOpRank(won, this.currState.tick, unitsLost, hijacks0);
+      dailyBreachCard = formatDailyBreachCard(this.activeDailyOp, {
+        won,
+        ticks: this.currState.tick,
+        unitsLost,
+        turretsHijacked: hijacks0,
+        victoryReason: this.currState.victoryReason,
+        rank: opRank,
+      });
+      if (this.identity) {
+        void submitDailyScore(
+          this.p2pSignalingUrl,
+          this.activeDailyOp.dateIsoUtc,
+          this.identity,
+          {
+            replay: encoded,
+            won,
+            ticks: this.currState.tick,
+            unitsLost,
+            turretsHijacked: hijacks0,
+            rank: opRank,
+          }
+        );
+      }
+    }
+
+    if (this.activeFortress?.code) {
+      void reportFortressResult(
+        this.p2pSignalingUrl,
+        this.activeFortress.code,
+        won
+      );
+    }
 
     this.lastSummary = {
       mapId: this.currState.mapId,
+      gameMode: this.activeGameMode,
       winnerTeamId: this.currState.winnerTeamId,
       victoryReason: this.currState.victoryReason,
       totalTicks: this.currState.tick,
@@ -535,6 +600,8 @@ export class GameSession {
         (stats0?.turretsHijacked ?? 0) + (stats1?.turretsHijacked ?? 0),
       enemiesEliminated:
         (stats0?.enemiesEliminated ?? 0) + (stats1?.enemiesEliminated ?? 0),
+      opRank,
+      dailyBreachCard,
     };
   }
 
@@ -948,28 +1015,88 @@ export class GameSession {
     void this.teardownP2p();
     this.p2pLobbyOpen = false;
     this.mode = 'TITLE_ATTRACT';
+    this.activeGameMode = 'SKIRMISH';
+    this.activeDailyOp = null;
+    this.activeFortress = null;
+    this.coopPartnerAi = null;
+    this.magentaAi = new TacticalAI(1, 1, this.magentaAiPersonality);
     this.autoPilot = true;
     this.simSpeed = 1;
     this.paused = false;
     this.attractLensTimer = 0;
     this.scene.setCyberLens(false);
-    this.resetMatch(mapId, (Date.now() & 0xffff) || 2077);
+    this.resetMatch(mapId, (Date.now() & 0xffff) || 2077, 'SKIRMISH');
   }
 
   public startSoloMatch(
     mapId: MapId = this.mapId,
-    opponentAi: AiPersonality = this.magentaAiPersonality
+    opponentAi: AiPersonality = this.magentaAiPersonality,
+    gameMode: GameMode = 'SKIRMISH'
   ): void {
     void this.teardownP2p();
     this.p2pLobbyOpen = false;
     this.mode = 'SOLO_VS_AI';
+    this.activeGameMode = gameMode;
+    this.activeDailyOp = null;
+    this.activeFortress = null;
     this.magentaAiPersonality = opponentAi;
-    this.magentaAi.personality = opponentAi;
+    this.coopPartnerAi =
+      gameMode === 'COOP_VS_AI' ? new TacticalAI(0, 1, 'SYNDICATE') : null;
+    this.magentaAi = new TacticalAI(
+      1,
+      gameMode === 'COOP_VS_AI' ? 2 : 1,
+      opponentAi
+    );
     this.autoPilot = false;
     this.simSpeed = 1;
     this.paused = false;
     this.scene.setCyberLens(false);
-    this.resetMatch(mapId, (Date.now() & 0xffffff) || 1337);
+    this.resetMatch(mapId, (Date.now() & 0xffffff) || 1337, gameMode);
+  }
+
+  public startDailyOp(dailyOp: DailyOpConfig): void {
+    void this.teardownP2p();
+    this.p2pLobbyOpen = false;
+    this.mode = 'SOLO_VS_AI';
+    this.activeGameMode = dailyOp.mode;
+    this.activeDailyOp = dailyOp;
+    this.activeFortress = null;
+    this.coopPartnerAi = null;
+    this.magentaAiPersonality = dailyOp.aiPersonality;
+    this.magentaAi = new TacticalAI(1, 1, dailyOp.aiPersonality);
+    this.autoPilot = false;
+    this.simSpeed = 1;
+    this.paused = false;
+    this.scene.setCyberLens(false);
+    this.resetMatch(dailyOp.mapId, dailyOp.seed, dailyOp.mode);
+  }
+
+  public startFortressAttack(
+    blueprint: FortressBlueprint,
+    fortressCode?: string
+  ): void {
+    void this.teardownP2p();
+    this.p2pLobbyOpen = false;
+    this.mode = 'SOLO_VS_AI';
+    this.activeGameMode = 'RED_VS_BLUE';
+    this.activeDailyOp = null;
+    this.activeFortress = { blueprint, code: fortressCode };
+    this.coopPartnerAi = null;
+    this.magentaAiPersonality = blueprint.aiDoctrine;
+    this.magentaAi = new TacticalAI(1, 1, blueprint.aiDoctrine);
+    this.autoPilot = false;
+    this.simSpeed = 1;
+    this.paused = false;
+    this.scene.setCyberLens(false);
+    this.resetMatch(
+      blueprint.mapId,
+      (Date.now() & 0xffffff) || 9001,
+      'RED_VS_BLUE'
+    );
+    applyFortressBlueprint(this.currState, blueprint);
+    this.prevState = cloneForInterp(this.currState);
+    this.latestStateHash = computeStateHash(this.currState);
+    this.scene.loadArena(this.currState);
   }
 
   public startSimLab(
@@ -980,15 +1107,19 @@ export class GameSession {
     void this.teardownP2p();
     this.p2pLobbyOpen = false;
     this.mode = 'SIM_LAB';
+    this.activeGameMode = 'SKIRMISH';
+    this.activeDailyOp = null;
+    this.activeFortress = null;
+    this.coopPartnerAi = null;
     this.cyanAiPersonality = cyanAi;
     this.magentaAiPersonality = magentaAi;
     this.cyanAi.personality = cyanAi;
-    this.magentaAi.personality = magentaAi;
+    this.magentaAi = new TacticalAI(1, 1, magentaAi);
     this.autoPilot = true;
     this.simSpeed = 2;
     this.paused = false;
     this.scene.setCyberLens(false);
-    this.resetMatch(mapId, (Date.now() & 0xffffff) || 4242);
+    this.resetMatch(mapId, (Date.now() & 0xffffff) || 4242, 'SKIRMISH');
   }
 
   public playPeakBreachReplay(): boolean {
@@ -1049,9 +1180,13 @@ export class GameSession {
     this.activePeakWindow = null;
   }
 
-  private resetMatch(mapId: MapId, seed: number): void {
+  private resetMatch(
+    mapId: MapId,
+    seed: number,
+    gameMode: GameMode = 'SKIRMISH'
+  ): void {
     this.mapId = mapId;
-    this.matchConfig = { mapId, seed };
+    this.matchConfig = { mapId, seed, mode: gameMode };
     this.currState = createInitialState(this.matchConfig);
     this.prevState = cloneForInterp(this.currState);
     this.latestStateHash = computeStateHash(this.currState);
@@ -1239,6 +1374,22 @@ export class GameSession {
     return this.scene.getPerfTelemetry();
   }
 
+  public getSocialApiBaseUrl(): string {
+    return this.p2pSignalingUrl;
+  }
+
+  public getActiveGameMode(): GameMode {
+    return this.activeGameMode;
+  }
+
+  public getActiveDailyOp(): DailyOpConfig | null {
+    return this.activeDailyOp;
+  }
+
+  public getActiveFortress(): { blueprint: FortressBlueprint; code?: string } | null {
+    return this.activeFortress;
+  }
+
   public getCallsign(): string {
     return this.identity?.callsign ?? 'RUNNER_01';
   }
@@ -1264,10 +1415,11 @@ export class GameSession {
     return clean;
   }
 
-  /** Generate shareable emoji Breach Card text for viral sharing. */
+  /** Generate shareable emoji Breach Card text (uses Wordle-style Daily Card when in Daily Op). */
   public buildBreachCardText(): string {
     const s = this.lastSummary;
     if (!s) return 'ZERO DAY BREACH // LIVE MATCH';
+    if (s.dailyBreachCard) return s.dailyBreachCard;
     const sec = Math.floor(s.totalTicks / 20);
     const mm = String(Math.floor(sec / 60)).padStart(2, '0');
     const ss = String(sec % 60).padStart(2, '0');
