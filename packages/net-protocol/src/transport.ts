@@ -18,7 +18,8 @@ export type TransportConnectionState =
   | 'connecting'
   | 'connected'
   | 'disconnected'
-  | 'failed';
+  | 'failed'
+  | 'error';
 
 export const CLOUDFLARE_STUN_URL = 'stun:stun.cloudflare.com:3478' as const;
 export const WEBRTC_ICE_TIMEOUT_MS = 8000 as const;
@@ -558,7 +559,7 @@ export class LocalLoopbackTransport<TCommand extends LockstepCommand = LockstepC
   }
 }
 
-function validatePlayerSlots(players: readonly TransportPlayerSlot[]): void {
+export function validatePlayerSlots(players: readonly TransportPlayerSlot[]): void {
   validatePlayerCount(players.length);
   const seenIds = new Set<PlayerId>();
   for (const slot of players) {
@@ -579,7 +580,7 @@ function validatePlayerSlots(players: readonly TransportPlayerSlot[]): void {
   }
 }
 
-function validateLocalSlot(
+export function validateLocalSlot(
   localPlayerId: PlayerId,
   localTeamId: TeamId,
   players: readonly TransportPlayerSlot[]
@@ -597,7 +598,7 @@ function validateLocalSlot(
   }
 }
 
-function matchesConfiguredSlot(
+export function matchesConfiguredSlot(
   playerId: PlayerId,
   teamId: TeamId,
   players: readonly TransportPlayerSlot[]
@@ -605,7 +606,7 @@ function matchesConfiguredSlot(
   return players.some((slot) => slot.playerId === playerId && slot.teamId === teamId);
 }
 
-function validateFrameCommandOwnership<TCommand extends LockstepCommand>(
+export function validateFrameCommandOwnership<TCommand extends LockstepCommand>(
   framePlayerId: PlayerId,
   commands: readonly TCommand[]
 ): void {
